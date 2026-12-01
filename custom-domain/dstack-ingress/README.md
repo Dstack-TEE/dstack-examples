@@ -427,6 +427,8 @@ A release is not finished when the image is pushed. The compose files and the sn
 
 1. Update `VERSION` and commit it. Bumping the version is a source change: the release workflow refuses to build unless the tag matches this file.
 
+   Refresh the base layers too: point the `FROM` digest at the current haproxy release of the same line, and move the Debian snapshot date in both `sources.list` lines to a recent one. Both stay pinned, so the build stays reproducible, but nothing updates them otherwise, and an old snapshot ships without the Debian security fixes published since.
+
    If the base image or the installed packages changed since the last release, run `./build-image.sh` locally first and commit the regenerated `pinned-packages.txt` in the same batch. The build refuses to publish an image whose packages that file does not record, so a stale one fails the release after a full CI build.
 2. Tag that commit `dstack-ingress-v<version>` and push the tag. CI builds with `--require-clean`, pushes the image, and reports the digest in the run summary and the release notes.
 3. Merge the pin pull request. The release workflow opens it against the default branch as its last step, with every digest-pinned reference — `docker-compose.yaml`, `docker-compose.multi.yaml`, three snippets in this README, and `k3s/docker-compose.yaml` — set to the digest it just published.
