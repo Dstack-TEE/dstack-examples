@@ -1,6 +1,6 @@
 #!/bin/bash
 echo "----------------------------------------------"
-echo "Running Phala Cloud Pre-Launch Script v0.0.21"
+echo "Running Phala Cloud Pre-Launch Script v0.0.22"
 echo "----------------------------------------------"
 set -e
 
@@ -357,19 +357,19 @@ if mkdir -p /home/root/.ssh 2>/dev/null; then
         echo "Root authorized_keys set"
     fi
 
+    # user_config is supplied by the host: it is not measured, not
+    # authenticated, and not filtered by allowed_envs. Installing its
+    # ssh_authorized_keys would let whoever runs the host log in as root on
+    # any image that ships sshd, so the keys are ignored.
     if [[ -f /dstack/user_config ]] && jq empty /dstack/user_config 2>/dev/null; then
         if [[ $(jq 'has("ssh_authorized_keys")' /dstack/user_config 2>/dev/null) == "true" ]]; then
-            # jq -r terminates the value with a newline; jq -j does not, which
-            # both concatenated the next appended key onto the same line and
-            # made line-based counting report one key fewer than the file holds.
-            jq -r '.ssh_authorized_keys' /dstack/user_config >> /home/root/.ssh/authorized_keys
-            # Drop duplicates and the blank line an empty key list produces.
-            sort -u /home/root/.ssh/authorized_keys > /home/root/.ssh/authorized_keys.tmp
-            mv /home/root/.ssh/authorized_keys.tmp /home/root/.ssh/authorized_keys
-            KEY_COUNT=$(grep -c '^[^[:space:]]' /home/root/.ssh/authorized_keys || true)
-            echo "Set root authorized_keys from user preferences, total $KEY_COUNT keys"
-            print_authorized_key_fingerprints /home/root/.ssh/authorized_keys
+            echo "Ignoring ssh_authorized_keys from user_config (host-supplied, unauthenticated)"
         fi
+    fi
+    if [[ -f /home/root/.ssh/authorized_keys ]]; then
+        KEY_COUNT=$(grep -c '^[^[:space:]]' /home/root/.ssh/authorized_keys || true)
+        echo "Root authorized_keys holds $KEY_COUNT keys"
+        print_authorized_key_fingerprints /home/root/.ssh/authorized_keys
     fi
 else
     echo "Warning: Cannot create /home/root/.ssh directory (read-only file system?)"
