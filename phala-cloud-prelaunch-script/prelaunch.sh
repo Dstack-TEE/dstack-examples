@@ -1,6 +1,6 @@
 #!/bin/bash
 echo "----------------------------------------------"
-echo "Running Phala Cloud Pre-Launch Script v0.0.21"
+echo "Running Phala Cloud Pre-Launch Script v0.0.23"
 echo "----------------------------------------------"
 set -e
 
@@ -14,43 +14,52 @@ notify_host() {
     fi
 }
 
-notify_host_hoot_info() {
-    notify_host "boot.progress" "$1"
+notify_boot_progress() {
+    # Progress reporting must not abort the sourced pre-launch script.
+    notify_host "boot.progress" "$1" || true
 }
 
-notify_host_hoot_error() {
-    notify_host "boot.error" "$1"
+registry_warning() {
+    echo "WARNING: $1; continuing startup" >&2
+    notify_boot_progress "$1; continuing startup"
 }
 
-# Function: Perform Docker cleanup
-perform_cleanup() {
-    echo "Pruning unused images"
-    docker image prune -af
-    echo "Pruning unused volumes"
-    docker volume prune -f
-    notify_host_hoot_info "docker cleanup completed"
-}
-
-# Function: Check Docker login status without exposing credentials
-check_docker_login() {
-    local registry="${1-}"
-
-    # When registry is specified, check auth entry for that registry in Docker config
-    if [[ -n "$registry" ]]; then
-        local docker_config_path="${DOCKER_CONFIG:-${HOME:-}/.docker}/config.json"
-        if [[ -f "$docker_config_path" ]] && grep -q "$registry" "$docker_config_path"; then
-            return 0
-        else
-            return 1
-        fi
+ensure_aws_cli() {
+    if [[ -x ./aws/dist/aws ]]; then
+        return 0
     fi
 
-    # Fallback check when no explicit registry is provided
-    if docker info 2>/dev/null | grep -q "Username"; then
-        return 0
-    else
+    echo "AWS CLI not installed, installing..."
+    if ! curl -f "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.24.14.zip" -o awscliv2.zip; then
+        registry_warning "AWS CLI download failed"
         return 1
     fi
+    if ! echo "6ff031a26df7daebbfa3ccddc9af1450 awscliv2.zip" | md5sum -c; then
+        registry_warning "AWS CLI checksum verification failed"
+        return 1
+    fi
+
+    if command -v unzip >/dev/null 2>&1 && unzip -o awscliv2.zip >/dev/null 2>&1; then
+        return 0
+    fi
+    if command -v busybox >/dev/null 2>&1 && busybox unzip -o awscliv2.zip >/dev/null 2>&1; then
+        return 0
+    fi
+    registry_warning "AWS CLI archive could not be extracted"
+    return 1
+}
+
+# True when every image in the current compose is already on disk.
+# `config --images` failing is treated as "unknown, do not abort here".
+compose_required_images_cached() {
+    local images="" img=""
+    images=$(docker compose -f /dstack/docker-compose.yaml config --images 2>/dev/null) || return 0
+    for img in $images; do
+        if ! docker image inspect "$img" >/dev/null 2>&1; then
+            return 1
+        fi
+    done
+    return 0
 }
 
 # Function: print the SHA256 fingerprint of every authorized key
@@ -87,178 +96,82 @@ print_authorized_key_fingerprints() {
     done < "$file"
 }
 
-# Main logic starts here
+# Optional env vars use ${VAR-} / ${VAR:-} because dstack sources this script
+# with nounset. Login failure must not prune or pull; cached images start the
+# current compose. Login success pulls once (layer reuse). Missing images after
+# a failed login mean the compose update could not complete: abort and notify.
 echo "Starting login process..."
-
-# Optional env vars below use ${VAR-} / ${VAR:-} so this script stays safe when
-# app-compose.sh sources it under `set -euo pipefail` without registry/SSH/root
-# credentials set. Bare "$VAR" throws "unbound variable" under nounset.
-DOCKER_REGISTRY_TARGET="${DSTACK_DOCKER_REGISTRY:-docker.io}"
+registry_login_failed=false
 
 # dstack-0.6.1 Debian rootfs is read-only. docker login would create
 # $HOME/.docker (/root/.docker), which is not in the writable overlay.
 export DOCKER_CONFIG=/tmp/.docker
-mkdir -p "$DOCKER_CONFIG"
-chmod 700 "$DOCKER_CONFIG"
-
-# Check if Docker credentials exist
-if [[ -n "${DSTACK_DOCKER_USERNAME-}" && -n "${DSTACK_DOCKER_PASSWORD-}" ]]; then
-    echo "Docker credentials found"
-    echo "Target Docker registry: $DOCKER_REGISTRY_TARGET"
-
-    # Check if already logged in
-    if check_docker_login "${DSTACK_DOCKER_REGISTRY-}"; then
-        echo "Already logged in to Docker registry: $DOCKER_REGISTRY_TARGET"
-    else
-        echo "Logging in to Docker registry: $DOCKER_REGISTRY_TARGET"
-        # Login without exposing password in process list
-        if [[ -n "${DSTACK_DOCKER_REGISTRY-}" ]]; then
-            if ! echo "$DSTACK_DOCKER_PASSWORD" | docker login -u "$DSTACK_DOCKER_USERNAME" --password-stdin "$DSTACK_DOCKER_REGISTRY"; then
-                echo "Docker login failed: $DOCKER_REGISTRY_TARGET"
-                notify_host_hoot_error "docker login failed"
-                exit 1
-            fi
-        elif ! echo "$DSTACK_DOCKER_PASSWORD" | docker login -u "$DSTACK_DOCKER_USERNAME" --password-stdin; then
-            echo "Docker login failed: $DOCKER_REGISTRY_TARGET"
-            notify_host_hoot_error "docker login failed"
-            exit 1
-        fi
-        echo "Docker login successful: $DOCKER_REGISTRY_TARGET"
+if ! mkdir -p "$DOCKER_CONFIG" || ! chmod 700 "$DOCKER_CONFIG"; then
+    registry_warning "Docker credential directory setup failed; skipping registry login"
+    if [[ -n "${DSTACK_DOCKER_USERNAME-}" && -n "${DSTACK_DOCKER_PASSWORD-}" ]]; then
+        registry_login_failed=true
+    elif [[ -n "${DSTACK_AWS_ACCESS_KEY_ID-}" && -n "${DSTACK_AWS_SECRET_ACCESS_KEY-}" && -n "${DSTACK_AWS_REGION-}" && -n "${DSTACK_AWS_ECR_REGISTRY-}" ]]; then
+        registry_login_failed=true
     fi
-# Check if AWS ECR credentials exist
+elif [[ -n "${DSTACK_DOCKER_USERNAME-}" && -n "${DSTACK_DOCKER_PASSWORD-}" ]]; then
+    docker_registry_args=()
+    if [[ -n "${DSTACK_DOCKER_REGISTRY-}" ]]; then
+        docker_registry_args+=("$DSTACK_DOCKER_REGISTRY")
+    fi
+    if printf '%s' "$DSTACK_DOCKER_PASSWORD" | docker login -u "$DSTACK_DOCKER_USERNAME" --password-stdin "${docker_registry_args[@]}"; then
+        echo "Docker login successful: ${DSTACK_DOCKER_REGISTRY:-docker.io}"
+    else
+        registry_warning "Docker login failed for ${DSTACK_DOCKER_REGISTRY:-docker.io}"
+        registry_login_failed=true
+    fi
 elif [[ -n "${DSTACK_AWS_ACCESS_KEY_ID-}" && -n "${DSTACK_AWS_SECRET_ACCESS_KEY-}" && -n "${DSTACK_AWS_REGION-}" && -n "${DSTACK_AWS_ECR_REGISTRY-}" ]]; then
-    echo "AWS ECR credentials found"
-
-    # Check if AWS CLI is installed
-    if [ ! -f "./aws/dist/aws" ]; then
-        notify_host_hoot_info "awscli not installed, installing..."
-        echo "AWS CLI not installed, installing..."
-        if ! curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.24.14.zip" -o "awscliv2.zip"; then
-            echo "AWS CLI download failed"
-            notify_host_hoot_error "awscli install failed"
-            exit 1
-        fi
-        if ! echo "6ff031a26df7daebbfa3ccddc9af1450 awscliv2.zip" | md5sum -c; then
-            echo "MD5 checksum failed"
-            notify_host_hoot_error "awscli install failed"
-            exit 1
-        fi
-        if command -v unzip >/dev/null 2>&1; then
-            unzip awscliv2.zip >/dev/null 2>&1
-        elif command -v busybox >/dev/null 2>&1; then
-            busybox unzip awscliv2.zip >/dev/null 2>&1
-        else
-            echo "ERROR: unzip is not available"
-            notify_host_hoot_error "awscli install failed"
-            exit 1
-        fi
-    else
-        echo "AWS CLI is already installed: ./aws/dist/aws"
-    fi
-
-    # Set AWS credentials as environment variables
-    export AWS_ACCESS_KEY_ID="$DSTACK_AWS_ACCESS_KEY_ID"
-    export AWS_SECRET_ACCESS_KEY="$DSTACK_AWS_SECRET_ACCESS_KEY"
-    export AWS_DEFAULT_REGION="$DSTACK_AWS_REGION"
-
-    # Set session token if provided (for temporary credentials)
-    if [[ -n "${DSTACK_AWS_SESSION_TOKEN-}" ]]; then
-        echo "AWS session token found, using temporary credentials"
-        export AWS_SESSION_TOKEN="$DSTACK_AWS_SESSION_TOKEN"
-    fi
-
-    # Test AWS credentials before attempting ECR login
-    echo "Testing AWS credentials..."
-    if ! ./aws/dist/aws sts get-caller-identity &> /dev/null; then
-        echo "AWS credentials test failed"
-        # For session token credentials, this might be expected if they're expired
-        # Log warning but don't fail startup
+    if ensure_aws_cli; then
+        export AWS_ACCESS_KEY_ID="$DSTACK_AWS_ACCESS_KEY_ID"
+        export AWS_SECRET_ACCESS_KEY="$DSTACK_AWS_SECRET_ACCESS_KEY"
+        export AWS_DEFAULT_REGION="$DSTACK_AWS_REGION"
         if [[ -n "${DSTACK_AWS_SESSION_TOKEN-}" ]]; then
-            echo "Warning: AWS temporary credentials may have expired, continuing startup"
-            notify_host_hoot_info "AWS temporary credentials may have expired"
-        else
-            echo "AWS credentials test failed"
-            notify_host_hoot_error "Invalid AWS credentials"
-            exit 1
+            export AWS_SESSION_TOKEN="$DSTACK_AWS_SESSION_TOKEN"
         fi
-    else
-        echo "Logging in to AWS ECR..."
+
         if ./aws/dist/aws ecr get-login-password --region "$DSTACK_AWS_REGION" | docker login --username AWS --password-stdin "$DSTACK_AWS_ECR_REGISTRY"; then
             echo "AWS ECR login successful"
-            notify_host_hoot_info "AWS ECR login successful"
+            notify_boot_progress "AWS ECR login successful"
         else
-            echo "AWS ECR login failed"
-            # For session token credentials, don't fail startup if login fails
-            if [[ -n "${DSTACK_AWS_SESSION_TOKEN-}" ]]; then
-                echo "Warning: AWS ECR login failed with temporary credentials, continuing startup"
-                notify_host_hoot_info "AWS ECR login failed with temporary credentials"
-            else
-                notify_host_hoot_error "AWS ECR login failed"
-                exit 1
-            fi
+            registry_warning "AWS ECR login failed"
+            registry_login_failed=true
         fi
+    else
+        registry_login_failed=true
     fi
 fi
 
-perform_cleanup
+# Do not prune here. dstack 0.4.2+ runs docker image/volume prune after a
+# successful compose up. Pruning before pull would discard cache on a failed login.
 
-#
-# GHCR image pull access verification (pure HTTP, no docker daemon)
-#
-if [[ "$DOCKER_REGISTRY_TARGET" == "ghcr.io" && -n "${DSTACK_DOCKER_USERNAME-}" && -n "${DSTACK_DOCKER_PASSWORD-}" ]]; then
-    # Strip surrounding quotes from compose image refs. Two tr calls keep the
-    # intent obvious inside this Python string (no quote-concatenation idiom).
-    COMPOSE_IMAGES=$(grep 'image:' /dstack/docker-compose.yaml 2>/dev/null | awk '{print $2}' | tr -d '"' | tr -d "'" || true)
-    HEADER="Accept: application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json"
-    for img in $COMPOSE_IMAGES; do
-        [[ "$img" != ghcr.io/* ]] && continue
-        ref="${img#ghcr.io/}"
-        # Digest-pinned refs (repo@sha256:...) use the digest as the manifest
-        # reference; tag refs (repo:tag) use the tag, defaulting to latest.
-        if [[ "$ref" == *@* ]]; then
-            repo="${ref%%@*}"
-            reference="${ref#*@}"
-        else
-            repo="${ref%%:*}"
-            reference="${ref##*:}"
-            [[ "$reference" == "$ref" ]] && reference="latest"
-        fi
-        echo "Verifying GHCR pull access: $img"
-        token=$(curl -sf -u "$DSTACK_DOCKER_USERNAME:$DSTACK_DOCKER_PASSWORD" "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull" | jq -r '.token // empty' || true)
-        if [[ -z "${token-}" ]]; then
-            echo "ERROR: GHCR token exchange failed for $img"
-            notify_host_hoot_error "GHCR token exchange failed: $img"
-            exit 1
-        fi
-        http_code=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $token" -H "$HEADER" "https://ghcr.io/v2/${repo}/manifests/${reference}")
-        if [[ "$http_code" != "200" ]]; then
-            echo "ERROR: GHCR pull access denied for $img (HTTP $http_code)"
-            notify_host_hoot_error "GHCR pull access denied: $img (HTTP $http_code)"
-            exit 1
-        fi
-        echo "GHCR pull access OK: $img"
-    done
-fi
-
-#
-# Pull latest images from docker-compose.yaml so existing CVMs pick up new tags.
-# Pull is fail-soft: short-lived tokens may expire between login and pull, but
-# falling back to already-cached images is preferable to blocking boot.
-#
 echo "Images before pull:"
-docker images --format '{{.Repository}}:{{.Tag}} {{.ID}} ({{.CreatedSince}})'
+docker images --format '{{.Repository}}:{{.Tag}} {{.ID}} ({{.CreatedSince}})' || true
 
-echo "Pulling latest images from /dstack/docker-compose.yaml..."
-if docker compose -f /dstack/docker-compose.yaml pull; then
-    echo "docker compose pull completed"
-    notify_host_hoot_info "docker compose pull completed"
+if [[ "$registry_login_failed" == true ]]; then
+    echo "Skipping docker compose pull because registry login failed"
+    notify_boot_progress "registry login failed; skipping pull"
+    if ! compose_required_images_cached; then
+        echo "ERROR: registry login failed; required images are not cached" >&2
+        notify_host "boot.error" "registry login failed; required images are not cached" || true
+        exit 1
+    fi
 else
-    echo "WARNING: docker compose pull failed; continuing with existing images"
-    notify_host_hoot_info "docker compose pull failed; using existing images"
+    echo "Pulling latest images from /dstack/docker-compose.yaml..."
+    if docker compose -f /dstack/docker-compose.yaml pull; then
+        echo "docker compose pull completed"
+        notify_boot_progress "docker compose pull completed"
+    else
+        echo "WARNING: docker compose pull failed; continuing startup" >&2
+        notify_boot_progress "docker compose pull failed; continuing startup"
+    fi
 fi
 
 echo "Images after pull:"
-docker images --format '{{.Repository}}:{{.Tag}} {{.ID}} ({{.CreatedSince}})'
+docker images --format '{{.Repository}}:{{.Tag}} {{.ID}} ({{.CreatedSince}})' || true
 
 #
 # Set root password.
