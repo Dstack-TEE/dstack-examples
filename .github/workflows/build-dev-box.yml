@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'dev-box/run-ssh-gateway.sh'
+      - 'dev-box/prepare-ssh.sh'
       - 'dev-box/Dockerfile'
       - 'dev-box/entrypoint.sh'
       - 'dev-box/host-shell'
@@ -13,7 +13,7 @@ on:
       - '.github/workflows/build-dev-box.yml'
   pull_request:
     paths:
-      - 'dev-box/run-ssh-gateway.sh'
+      - 'dev-box/prepare-ssh.sh'
       - 'dev-box/test-*.sh'
       - 'dev-box/Dockerfile'
       - 'dev-box/entrypoint.sh'

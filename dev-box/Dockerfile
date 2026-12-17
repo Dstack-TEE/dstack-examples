@@ -39,5 +39,5 @@ COPY sshd_config /etc/ssh/sshd_config
 COPY motd /etc/motd
 COPY --chmod=755 host-shell /usr/local/bin/host-shell
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint
-COPY --chmod=755 run-ssh-gateway.sh /usr/local/sbin/run-ssh-gateway.sh
+COPY --chmod=755 prepare-ssh.sh /usr/local/sbin/prepare-ssh
 ENTRYPOINT ["/usr/local/bin/entrypoint"]
