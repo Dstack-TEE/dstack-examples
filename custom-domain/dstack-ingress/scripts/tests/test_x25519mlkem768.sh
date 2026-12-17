@@ -42,7 +42,7 @@ EOF
     exec haproxy -W -db -f /etc/haproxy/haproxy.cfg
 ' >/dev/null
 
-for group in X25519MLKEM768 X25519 secp256r1 secp384r1; do
+for group in X25519MLKEM768 SecP256r1MLKEM768 X25519 secp256r1 secp384r1; do
     handshake=""
     for _ in {1..20}; do
         handshake="$(docker exec "${CONTAINER}" bash -c \
