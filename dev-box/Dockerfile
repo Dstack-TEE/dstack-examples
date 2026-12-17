@@ -20,10 +20,11 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
         openssh-sftp-server=1:10.6p2-1~bpo13+1 \
         openssh-client=1:10.6p2-1~bpo13+1 \
         openssh-common=1:10.6p2-1~bpo13+1 \
+        go-mmproxy=2.2.1-2+b3 \
         systemd-standalone-sysusers \
         rsync bash-completion ca-certificates curl dnsutils file gdb git htop \
-        iproute2 iputils-ping jq less lsof procps psmisc python3 strace \
-        tcpdump tmux util-linux vim docker-cli docker-compose && \
+        iproute2 iptables iputils-ping jq less lsof procps psmisc python3 strace \
+        tcpdump tmux util-linux vim wireguard-tools docker-cli docker-compose && \
     # Clamp newly created accounts' last-change day to the snapshot day.
     # Day zero would force a password change at the next login.
     snapshot_day=$(( $(date -ud "${DEBIAN_SNAPSHOT%%T*}" +%s) / 86400 )) && \
@@ -38,4 +39,5 @@ COPY sshd_config /etc/ssh/sshd_config
 COPY motd /etc/motd
 COPY --chmod=755 host-shell /usr/local/bin/host-shell
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint
+COPY --chmod=755 run-ssh-gateway.sh /usr/local/sbin/run-ssh-gateway.sh
 ENTRYPOINT ["/usr/local/bin/entrypoint"]

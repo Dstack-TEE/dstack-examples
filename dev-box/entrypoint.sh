@@ -76,4 +76,4 @@ fi
 key=$host_keys_dir/ssh_host_ed25519_key
 [ -f "$key" ] || ssh-keygen -q -t ed25519 -N '' -f "$key"
 install -d -m 755 "$run_dir"
-exec /usr/sbin/sshd -D -e
+exec /usr/local/sbin/run-ssh-gateway.sh "$ca_file" "$ssh_config_dir/auth_principals"
