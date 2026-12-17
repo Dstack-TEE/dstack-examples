@@ -7,7 +7,7 @@
 # This gives full root on the CVM. Development/debugging only.
 services:
   dev-box:
-    image: ghcr.io/dstack-tee/dstack-dev-box:sha-7725235@sha256:0dc661ea51fcbd70007d117b9e60883d9a96bac510a80683f5bdd6b7947b0291
+    image: ghcr.io/dstack-tee/dstack-dev-box:sha-77bfe24@sha256:553da65333c1d12e94a5d8c21d1e9f5481903cd056fad8cf737a4fd88e08c790
     restart: unless-stopped
     privileged: true
     pid: host
