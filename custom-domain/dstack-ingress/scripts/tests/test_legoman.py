@@ -9,8 +9,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
-from unittest import mock
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -83,9 +83,9 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertEqual(legoman._profile_flags(legoman.ACME_PROD), ["--profile", "shortlived"])
 
         os.environ["ACME_PROFILE"] = "preferred:shortlived"
-        with mock.patch("legoman.directory_supports_profile", return_value=True):
+        with unittest.mock.patch("legoman.directory_supports_profile", return_value=True):
             self.assertEqual(legoman._profile_flags(legoman.ACME_PROD), ["--profile", "shortlived"])
-        with mock.patch("legoman.directory_supports_profile", return_value=False):
+        with unittest.mock.patch("legoman.directory_supports_profile", return_value=False):
             self.assertEqual(legoman._profile_flags(legoman.ACME_PROD), [])
 
     def test_shortlived_forces_immediate_replacement_of_90d_cert(self):
@@ -99,7 +99,7 @@ class LegomanProfileTest(unittest.TestCase):
             cmds.append(cmd)
             return 0, ""
 
-        with mock.patch("legoman._run", side_effect=fake_run):
+        with unittest.mock.patch("legoman._run", side_effect=fake_run):
             rc = legoman.run_cert("app.example.com", "")
         self.assertEqual(rc, legoman.EXIT_UNCHANGED)
         self.assertIn("--profile", cmds[0])
@@ -115,8 +115,8 @@ class LegomanProfileTest(unittest.TestCase):
         )
 
         cmds = []
-        with mock.patch("legoman._run", side_effect=lambda cmd, **kw: cmds.append(cmd) or (0, "")):
-            with mock.patch("legoman.directory_supports_profile", return_value=True):
+        with unittest.mock.patch("legoman._run", side_effect=lambda cmd, **kw: cmds.append(cmd) or (0, "")):
+            with unittest.mock.patch("legoman.directory_supports_profile", return_value=True):
                 rc = legoman.run_cert("app.example.com", "")
         self.assertEqual(rc, legoman.EXIT_UNCHANGED)
         self.assertNotIn("--renew-force", cmds[0])
@@ -124,12 +124,12 @@ class LegomanProfileTest(unittest.TestCase):
     def test_error_classification_and_state_recording(self):
         os.environ["ACME_PROFILE"] = "shortlived"
         err_msg = "acme: error: 429 :: urn:ietf:params:acme:error:rateLimited :: too many certificates; retry after 2099-01-01 00:00:00 UTC"
-        with mock.patch("legoman._run", return_value=(1, err_msg)):
+        with unittest.mock.patch("legoman._run", return_value=(1, err_msg)):
             rc = legoman.run_cert("app.example.com", "")
-        self.assertEqual(rc, legoman.EXIT_RATE_LIMITED)
+        self.assertEqual(rc, acme_common.EXIT_RATE_LIMITED)
         failure = acme_common.read_domain_failure("app.example.com")
         self.assertIsNotNone(failure)
-        self.assertEqual(failure["exit_code"], legoman.EXIT_RATE_LIMITED)
+        self.assertEqual(failure["exit_code"], acme_common.EXIT_RATE_LIMITED)
         self.assertIsNotNone(failure["retry_after"])
 
 

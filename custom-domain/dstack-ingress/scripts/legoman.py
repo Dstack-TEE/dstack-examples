@@ -36,8 +36,6 @@ import deterministic_key
 from acme_common import (
     EXIT_ACME_TRANSIENT,
     EXIT_CHANGED,
-    EXIT_CONFIG_ERROR,
-    EXIT_RATE_LIMITED,
     EXIT_TRANSIENT,
     EXIT_UNCHANGED,
     classify_acme_error,

@@ -2,6 +2,7 @@
 """Shared ACME profile, certificate inspection, and error-classification helpers."""
 
 import argparse
+import contextlib
 import email.utils
 import json
 import os
@@ -170,10 +171,8 @@ def _atomic_write_text(path: str, content: str, mode: int = 0o600) -> None:
             os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         raise
 
 
@@ -194,12 +193,10 @@ def needs_shortlived_replacement(
         return False
     if not required:
         if fallback_marker_path and os.path.isfile(fallback_marker_path):
-            try:
+            with contextlib.suppress(OSError):
                 with open(fallback_marker_path, encoding="utf-8") as fh:
                     if fh.read().strip() == meta["serial"]:
                         return False
-            except OSError:
-                pass
         if directory_supports_profile(server_url, "shortlived") is False:
             return False
     return True
@@ -217,12 +214,8 @@ def update_fallback_marker(
         if meta is not None and (meta["not_after"] - meta["not_before"]) > SHORTLIVED_THRESHOLD:
             _atomic_write_text(fallback_marker_path, meta["serial"] + "\n")
             return
-    try:
+    with contextlib.suppress(OSError):
         os.unlink(fallback_marker_path)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        pass
 
 
 def parse_retry_after(text: str, now: Optional[datetime] = None) -> Optional[int]:
@@ -251,14 +244,12 @@ def parse_retry_after(text: str, now: Optional[datetime] = None) -> Optional[int
         if val.isdigit():
             seconds = int(val)
             return int(ref_ts) + seconds if seconds > 0 else None
-        try:
+        with contextlib.suppress(TypeError, ValueError):
             dt = email.utils.parsedate_to_datetime(val)
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             ts = int(dt.timestamp())
             return ts if ts > ref_ts else None
-        except (TypeError, ValueError):
-            pass
 
     return None
 
@@ -337,12 +328,8 @@ def read_domain_failure(domain: str) -> Optional[Dict[str, Any]]:
 
 def clear_domain_failure(domain: str) -> None:
     """Remove persisted failure metadata for `domain`."""
-    try:
+    with contextlib.suppress(OSError):
         os.unlink(_failure_path(domain))
-    except FileNotFoundError:
-        pass
-    except OSError:
-        pass
 
 
 def main() -> int:

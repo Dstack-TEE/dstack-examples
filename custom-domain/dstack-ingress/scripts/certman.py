@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import contextlib
 import glob
 import os
 import re
@@ -836,10 +837,8 @@ class CertManager:
             os.replace(tmp, path)
         except OSError as exc:
             print(f"Warning: cannot write {path}: {exc}", file=sys.stderr)
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp)
-            except OSError:
-                pass
             return
 
         if desired_line:

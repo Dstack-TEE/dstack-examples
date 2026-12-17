@@ -507,19 +507,22 @@ class ProfileSupportTest(EnvTestCase):
 
         os.environ["ACME_PROFILE"] = "shortlived"
         mgr.apply_acme_profile("example.com")
-        body = open(conf, encoding="utf-8").read()
+        with open(conf, encoding="utf-8") as fh:
+            body = fh.read()
         self.assertIn("required_profile = shortlived", body)
         self.assertNotIn("preferred_profile", body)
 
         os.environ["ACME_PROFILE"] = "preferred:tlsserver"
         mgr.apply_acme_profile("example.com")
-        body = open(conf, encoding="utf-8").read()
+        with open(conf, encoding="utf-8") as fh:
+            body = fh.read()
         self.assertIn("preferred_profile = tlsserver", body)
         self.assertNotIn("required_profile", body)
 
         os.environ.pop("ACME_PROFILE", None)
         mgr.apply_acme_profile("example.com")
-        body = open(conf, encoding="utf-8").read()
+        with open(conf, encoding="utf-8") as fh:
+            body = fh.read()
         self.assertNotIn("required_profile", body)
         self.assertNotIn("preferred_profile", body)
 
