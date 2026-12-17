@@ -44,6 +44,9 @@ with socketserver.UnixStreamServer('/var/run/dstack.sock', Guest) as server:
     server.serve_forever()
 PY
 agent_pid=$!
+# Repeated negative cases share one loopback address. Disable rate penalties
+# in this disposable test container only, not in the published configuration.
+printf '\nPerSourcePenalties no\n' >> /etc/ssh/sshd_config
 SSH_USER_CA_KEYS=$(cat ca.pub next-ca.pub)
 export SSH_USER_CA_KEYS
 /usr/local/bin/entrypoint >sshd.log 2>&1 &
