@@ -35,6 +35,8 @@ cat > "$tmp/bin/curl" <<'STUB'
 #!/bin/sh
 if [ "$TEST_RESPONSE" = 'raw-nul' ]; then
   printf '{"app_id":"0123456789abcdef0123\000456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}'
+elif [ "$TEST_RESPONSE" = 'raw-nul-suffix' ]; then
+  printf '%s\000%s' '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}'
 else
   printf '%s' "$TEST_RESPONSE"
 fi
@@ -87,6 +89,7 @@ expect_failure 'non-ed25519 CA' "$rsa_key" "$default_response" 0
 expect_failure 'duplicate key type' "ssh-ed25519 $ca_key" "$default_response" 0
 expect_failure 'prefixed RSA key' "ssh-ed25519 $rsa_key" "$default_response" 0
 expect_failure 'raw NUL inside app ID' "$ca_key" raw-nul 0
+expect_failure 'raw NUL between valid JSON objects without trailing newline' "$ca_key" raw-nul-suffix 0
 expect_failure 'missing app ID' "$ca_key" '{"instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
 grep -q 'app_id' "$tmp/failure.out"
 expect_failure 'empty app ID' "$ca_key" '{"app_id":"","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
