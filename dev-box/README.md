@@ -23,6 +23,7 @@ services:
     volumes:
       - /:/host:rslave
       - /var/run/docker.sock:/var/run/docker.sock
+      - /var/run/dstack.sock:/var/run/dstack.sock
       - /dev/pts:/dev/pts
       - ssh-host-keys:/etc/ssh/host-keys
       - home:/root
@@ -35,16 +36,39 @@ volumes:
   home:
 ```
 
+## SSH certificates
+
+Both key channels below are supplied by the host side and are not authenticated: the encrypted environment protects `SSH_AUTHORIZED_KEYS` from being read, not from being replaced, and `user_config` is plain host input. Anyone who controls the host can put their own key in either.
+
+Certificate mode closes that gap. Set `SSH_USER_CA_KEYS` to the public keys of the CAs allowed to issue access, one per line, and write them literally in the compose file:
+
+```yaml
+    environment:
+      - SSH_USER_CA_KEYS=ssh-ed25519 AAAA... my-ca
+```
+
+The compose file is part of the measured `app-compose`, so the host cannot change the CA without changing the app's identity. Do not pass the CA through `${...}` substitution: that value comes from the environment, which is exactly what the host can replace.
+
+In this mode `sshd` accepts only a certificate that is signed by one of these CAs, lists the app ID as a principal, and is within its validity period. `SSH_AUTHORIZED_KEYS`, `user_config`, and any `authorized_keys` file are ignored. The dev box reads the app ID from the guest agent, so mount `/var/run/dstack.sock` as in the example.
+
+The CA holder decides who gets in. On Phala Cloud the CA can be the platform's, which then issues certificates to workspace members; set your own CA to take the platform out of that decision. Issue a short-lived certificate for a user key with:
+
+```bash
+ssh-keygen -s ca_key -I alice -n <app-id> -V +1h ~/.ssh/id_ed25519.pub
+```
+
+This writes `~/.ssh/id_ed25519-cert.pub`, which `ssh` presents automatically alongside the key. Adding and removing users needs no change to the CVM. A certificate stays valid until it expires, so keep the validity short; an SSH session already open is not closed when its certificate expires.
+
 ## SSH keys
 
-Two channels feed `/root/.ssh/authorized_keys`. They are merged and de-duplicated when the container starts, so a key in either channel gets you in, a key in both is listed once, and a key the platform manages never displaces the one you deployed with.
+Without `SSH_USER_CA_KEYS`, two channels feed `/root/.ssh/authorized_keys`. They are merged and de-duplicated when the container starts, so a key in either channel gets you in, a key in both is listed once, and a key the platform manages never displaces the one you deployed with.
 
 | Channel | Source | Use it for |
 |---------|--------|------------|
 | `SSH_AUTHORIZED_KEYS` | Environment variable in the compose file | A key you paste at deploy time |
 | `user_config` | The `ssh_authorized_keys` field of the `user_config` Phala Cloud pushes into the guest; the host root is mounted at `/host`, so it reads `/host/dstack/user_config` | Workspace keys the platform keeps in sync |
 
-Both channels grant root. Setting `SSH_AUTHORIZED_KEYS` and changing this app's workspace SSH keys both hand over the CVM, and the dev box trusts every key the platform delivers through `user_config`; there is no switch to ignore that channel today. Which workspace members and roles may change an app's SSH keys is decided by Phala Cloud's key management, not by this example.
+Both channels grant root. Setting `SSH_AUTHORIZED_KEYS` and changing this app's workspace SSH keys both hand over the CVM, and the dev box trusts every key the platform delivers through `user_config`; use certificate mode to take both channels out of the trust path. Which workspace members and roles may change an app's SSH keys is decided by Phala Cloud's key management, not by this example.
 
 Deploy with your public key or keys in `SSH_AUTHORIZED_KEYS`, in `authorized_keys` format with one key per line:
 
