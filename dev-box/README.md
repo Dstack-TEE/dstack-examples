@@ -36,13 +36,17 @@ volumes:
   home:
 ```
 
-An unset, empty, whitespace-only, malformed, or unusable CA setting makes the container exit. Missing guest-agent data, an invalid `/Info` response, or a missing/invalid ID also fails startup; there is no fallback authentication path. dstack encodes both `app_id` and `instance_id` as 20-byte identities, represented by 40 lowercase hexadecimal characters without a `0x` prefix. Startup writes both values from the same `/Info` reply to `AuthorizedPrincipalsFile`.
+## Certificate policy
 
-sshd accepts only OpenSSH user certificates signed by a configured CA, valid at the time of login, whose principals include either this CVM's `instance_id` or its `app_id`. An instance ID scopes a certificate to one CVM; a sibling CVM of the same app has a different instance ID. The app ID principal deliberately authorizes the certificate across instances of that app. Prefer issuing instance-scoped certificates; use app-scoped certificates only when cross-instance access is intended.
+Startup requires at least one valid Ed25519 CA public key. Missing guest-agent data, an invalid `/Info` response, or a missing/invalid ID also fails startup; there is no fallback authentication path. dstack encodes both `app_id` and `instance_id` as 20-byte identities, represented by 40 lowercase hexadecimal characters without a `0x` prefix. Startup writes both values from the same `/Info` reply to `AuthorizedPrincipalsFile`.
+
+`sshd` accepts only OpenSSH user certificates signed by a configured CA, valid at the time of login, whose principals include either this CVM's `instance_id` or its `app_id`. An instance ID scopes a certificate to one CVM; a sibling CVM of the same app has a different instance ID. The app ID principal deliberately authorizes the certificate across instances of that app. Prefer issuing instance-scoped certificates; use app-scoped certificates only when cross-instance access is intended.
 
 The dev box does not consult raw public-key files or external key configuration. Password and keyboard-interactive authentication are disabled. The OpenSSH 10.6 default key exchange prefers `mlkem768x25519-sha256`. To migrate, replace the previous raw-key environment entry with the CA, mount the guest socket, and obtain a certificate before switching images. Rotating the CA changes the compose hash; list both keys during the overlap.
 
-The CA holder decides who gets in. Issue a short-lived certificate for a user's public key, setting `INSTANCE_ID` to the target CVM’s instance ID:
+## Issue a certificate
+
+The CA holder decides who gets in. Keep the private key `ca_key` off the CVM. To issue a short-lived certificate for a user's public key, set `INSTANCE_ID` to the target CVM's instance ID:
 
 ```bash
 ssh-keygen -s ca_key -I alice -n "$INSTANCE_ID" -V +1h ~/.ssh/id_ed25519.pub
@@ -63,10 +67,10 @@ Both principals are lowercase hex without `0x`. This writes `~/.ssh/id_ed25519-c
 ```
 Host my-app
     User root
-    ProxyCommand openssl s_client -quiet -connect <app-id>-22.<gateway-domain>:443 -servername <app-id>-22.<gateway-domain> -verify_hostname <app-id>-22.<gateway-domain> -verify_return_error
+    ProxyCommand openssl s_client -quiet -connect <id>-22.<gateway-domain>:443 -servername <id>-22.<gateway-domain> -verify_hostname <id>-22.<gateway-domain> -verify_return_error
 ```
 
-Replace `<app-id>` with your app ID and `<gateway-domain>` with the gateway base domain of the node the CVM runs on, for example `dstack-pha-prod15.phala.network`. Change `443` if your gateway uses a different port.
+Use the target instance ID for `<id>`. An app ID can route to a sibling instance, which will reject an instance-scoped certificate. Replace `<gateway-domain>` with the gateway base domain of the node the CVM runs on, for example `dstack-pha-prod15.phala.network`. Change `443` if your gateway uses a different port.
 
 > [!NOTE]
 > On macOS the system `openssl` is LibreSSL, which can time out with this `ProxyCommand`. Install OpenSSL with `brew install openssl` and make sure it's first on your `PATH`.
