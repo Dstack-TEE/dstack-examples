@@ -139,6 +139,7 @@ if gw ssh -v -F /dev/null -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyC
     -i /tmp/client -o CertificateFile=/tmp/valid.pub root@10.88.0.2 true </dev/null 2>"$work/plain"; then exit 1; fi
 grep -F 'Connection established' "$work/plain"
 if grep -F 'Remote protocol version' "$work/plain"; then exit 1; fi
+box grep -F '"error":"PROXY header missing"' /tmp/sshd.log | grep -F '"dropConnection":true'
 # The outer gateway transport is IPv4 even for an IPv6 client. Require
 # prompt rejection by the proxy, not a timeout or an unrelated service.
 if gw timeout 4 ssh -6 -v -p 3126 -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
@@ -169,11 +170,19 @@ if login 11 3122 /tmp/valid.pub; then exit 1; fi
 box grep -E 'drop connection .*192[.]0[.]2[.]11.*penalty' /tmp/sshd.log
 login 12 3122 /tmp/valid.pub
 
-# Restart in the same network namespace and confirm cleanup and reuse.
+# Force a peer-list unlink failure in this disposable filesystem. It must
+# not prevent teardown of any network state in the shared namespace.
+peers=/run/ssh-gateway/gateway-peers.txt
+box rm "$peers"
+box mkdir "$peers"
 pid=$(box cat /tmp/dev-box.pid)
 box kill -TERM "$pid"
 box timeout 10 tail --pid="$pid" -f /dev/null
+box grep -F 'could not remove peer list' /tmp/sshd.log
+box rmdir "$peers"
 if box ip -4 rule show | grep '^10222:'; then exit 1; fi
+if box ip -4 route show table all | grep 'table 10222'; then exit 1; fi
+if box iptables -S INPUT | grep dstack-ssh-ppv2; then exit 1; fi
 box mv /tmp/sshd.log /tmp/first.log
 # An unrelated routing policy must not be changed or adopted on restart.
 box ip -4 rule add priority 10222 from 198.51.100.1/32 lookup main

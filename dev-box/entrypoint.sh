@@ -71,8 +71,9 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
-  rm -f "$allow_file"
+  # A read-only runtime directory must not prevent host network cleanup.
   reconcile
+  rm -f "$allow_file" || echo 'ssh gateway: could not remove peer list' >&2
 }
 trap 'exit 129' HUP
 trap 'exit 130' INT
