@@ -33,6 +33,23 @@ from typing import List, Optional, Tuple
 from urllib.parse import urlparse
 
 import deterministic_key
+from acme_common import (
+    EXIT_ACME_TRANSIENT,
+    EXIT_CHANGED,
+    EXIT_CONFIG_ERROR,
+    EXIT_RATE_LIMITED,
+    EXIT_TRANSIENT,
+    EXIT_UNCHANGED,
+    classify_acme_error,
+    clear_domain_failure,
+    directory_supports_profile,
+    needs_shortlived_replacement,
+    parse_acme_profile,
+    redact,
+    safe_domain_key,
+    update_fallback_marker,
+    write_domain_failure,
+)
 
 LEGO_BIN = os.environ.get("LEGO_BIN", "/usr/local/bin/lego")
 LEGO_PATH = os.environ.get("LEGO_PATH", "/etc/letsencrypt/lego")
@@ -41,10 +58,8 @@ ACME_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory"
 # lego's account directory name when there is no email.
 NO_EMAIL_ACCOUNT = "noemail@example.com"
 
-# Exit codes: 0 changed, 2 nothing to do, 1 failed. The caller reloads on 0.
-EXIT_CHANGED = 0
-EXIT_ERROR = 1
-EXIT_UNCHANGED = 2
+# Exit codes: 0 changed, 2 nothing to do, 1/10/11/12 failed.
+EXIT_ERROR = EXIT_TRANSIENT
 
 RUN_TIMEOUT = 600
 REGISTER_TIMEOUT = 120
@@ -149,8 +164,27 @@ def _run(cmd: List[str], timeout: int = RUN_TIMEOUT) -> Tuple[int, str]:
         return 124, ""
     output = (result.stdout or "") + (result.stderr or "")
     for line in output.strip().splitlines():
-        print(f"  lego| {line}", flush=True)
+        print(f"  lego| {redact(line)}", flush=True)
     return result.returncode, output
+
+
+def _profile_flags(server_url: str) -> List[str]:
+    profile, required = parse_acme_profile()
+    if not profile:
+        return []
+    if not required and directory_supports_profile(server_url, profile) is False:
+        print(
+            f"Warning: ACME server {server_url} does not advertise profile {profile!r}; "
+            f"falling back to CA default",
+            file=sys.stderr,
+            flush=True,
+        )
+        return []
+    return ["--profile", profile]
+
+
+def _fallback_marker_path(domain: str) -> str:
+    return os.path.join(LEGO_PATH, f".profile-fallback-{safe_domain_key(domain)}")
 
 
 def register(email: str) -> int:
@@ -160,7 +194,7 @@ def register(email: str) -> int:
         return EXIT_UNCHANGED
 
     print("Registering ACME account")
-    code, _ = _run(
+    code, output = _run(
         [LEGO_BIN, "accounts", "register"] + _common_flags(email),
         timeout=REGISTER_TIMEOUT,
     )
@@ -168,7 +202,10 @@ def register(email: str) -> int:
         print("✓ ACME account registered")
         return EXIT_CHANGED
     print(f"✗ ACME account registration failed (exit code {code})", file=sys.stderr)
-    return EXIT_ERROR
+    if code == 124:
+        return EXIT_ACME_TRANSIENT
+    err_code, _, _ = classify_acme_error(output)
+    return err_code
 
 
 def _challenge_flags() -> List[str]:
@@ -220,16 +257,30 @@ def run_cert(domain: str, email: str) -> int:
     # The certificate volume outlives the configuration. After a switch of CA,
     # lego would keep the old CA's certificate until it is due, and then fail:
     # its ARI request names a certificate the new CA never issued.
+    server_url = acme_server()
     origin = issuing_origin(domain)
-    if certificate_exists(domain) and origin and origin != _origin(acme_server()):
-        print(f"Certificate for {domain} came from {origin}, replacing it from {acme_server()}")
+    if certificate_exists(domain) and origin and origin != _origin(server_url):
+        print(f"Certificate for {domain} came from {origin}, replacing it from {server_url}")
         force = ["--renew-force", "--ari-disable"]
+
+    profile, required = parse_acme_profile()
+    fallback_marker = _fallback_marker_path(domain)
+    if certificate_exists(domain) and needs_shortlived_replacement(
+        crt, profile, required, server_url, fallback_marker
+    ):
+        print(
+            f"Certificate for {domain} has >10d lifetime; replacing immediately "
+            f"under ACME_PROFILE={os.environ.get('ACME_PROFILE', '')}"
+        )
+        if "--renew-force" not in force:
+            force.append("--renew-force")
 
     cmd = (
         [LEGO_BIN, "run"]
         + _common_flags(email)
         + target
         + force
+        + _profile_flags(server_url)
         + _challenge_flags()
         + ["--deploy-hook", f"touch {marker}"]
         # lego otherwise sleeps up to 8 minutes before a due renewal, most of
@@ -241,13 +292,23 @@ def run_cert(domain: str, email: str) -> int:
         cmd += ["--renew-days", renew_days]
 
     print(f"{'Renewing' if certificate_exists(domain) else 'Obtaining'} certificate for {domain} via tls-alpn-01")
-    code, _ = _run(cmd)
+    code, output = _run(cmd)
     if code != 0:
         print(f"✗ lego failed for {domain} (exit code {code})", file=sys.stderr)
-        return EXIT_ERROR
+        if code == 124:
+            write_domain_failure(domain, EXIT_ACME_TRANSIENT, f"lego timed out after {RUN_TIMEOUT}s")
+            return EXIT_ACME_TRANSIENT
+        err_code, reason, retry_after = classify_acme_error(output)
+        write_domain_failure(domain, err_code, reason, retry_after)
+        return err_code
     if not certificate_exists(domain):
-        print(f"✗ lego reported success but no certificate for {domain}", file=sys.stderr)
+        msg = f"lego reported success but no certificate for {domain}"
+        print(f"✗ {msg}", file=sys.stderr)
+        write_domain_failure(domain, EXIT_ERROR, msg)
         return EXIT_ERROR
+
+    clear_domain_failure(domain)
+    update_fallback_marker(crt, profile, required, fallback_marker)
 
     key_rewritten = False
     if key is not None:

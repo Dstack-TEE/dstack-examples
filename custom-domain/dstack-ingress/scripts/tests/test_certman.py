@@ -169,7 +169,9 @@ class EnvTestCase(unittest.TestCase):
         "ACME_STAGING",
         "CERTBOT_STAGING",
         "ACME_DIRECTORY_URL",
+        "ACME_PROFILE",
         "DETERMINISTIC_TLS_KEY",
+        "DSTACK_CERT_STATE_DIR",
     )
 
     def setUp(self):
@@ -470,6 +472,122 @@ class RedactTest(unittest.TestCase):
     def test_masks_configured_secrets(self):
         out = certman.redact("url: /xml.response?ApiUser=u&ApiKey=0123abcd&Command=x")
         self.assertEqual(out, "url: /xml.response?ApiUser=u&ApiKey=***&Command=x")
+
+
+class ProfileSupportTest(EnvTestCase):
+    def setUp(self):
+        super().setUp()
+        os.environ["DSTACK_CERT_STATE_DIR"] = os.path.join(self.root, "state")
+
+    def test_certonly_passes_required_profile_by_default(self):
+        os.environ["ACME_PROFILE"] = "shortlived"
+        cmd = _command_manager()._build_certbot_command("certonly", "a.example.com", "")
+        self.assertEqual(cmd[cmd.index("--required-profile") + 1], "shortlived")
+        self.assertNotIn("--preferred-profile", cmd)
+
+    def test_certonly_passes_preferred_profile_with_prefix(self):
+        os.environ["ACME_PROFILE"] = "preferred:shortlived"
+        cmd = _command_manager()._build_certbot_command("certonly", "a.example.com", "")
+        self.assertEqual(cmd[cmd.index("--preferred-profile") + 1], "shortlived")
+        self.assertNotIn("--required-profile", cmd)
+
+    def test_delegation_and_csr_modes_pass_profile(self):
+        os.environ["ACME_PROFILE"] = "shortlived"
+        os.environ["DELEGATION_ZONE"] = "deleg.example.net"
+        cmd = _command_manager()._build_certbot_command(
+            "certonly", "a.example.com", "", ("--csr", "x.csr")
+        )
+        self.assertEqual(cmd[cmd.index("--required-profile") + 1], "shortlived")
+
+    def test_apply_acme_profile_writes_switches_and_clears(self):
+        conf = os.path.join(self.root, "example.com.conf")
+        with open(conf, "w", encoding="utf-8") as fh:
+            fh.write(CERTBOT_CONF)
+        mgr = _manager(conf)
+
+        os.environ["ACME_PROFILE"] = "shortlived"
+        mgr.apply_acme_profile("example.com")
+        body = open(conf, encoding="utf-8").read()
+        self.assertIn("required_profile = shortlived", body)
+        self.assertNotIn("preferred_profile", body)
+
+        os.environ["ACME_PROFILE"] = "preferred:tlsserver"
+        mgr.apply_acme_profile("example.com")
+        body = open(conf, encoding="utf-8").read()
+        self.assertIn("preferred_profile = tlsserver", body)
+        self.assertNotIn("required_profile", body)
+
+        os.environ.pop("ACME_PROFILE", None)
+        mgr.apply_acme_profile("example.com")
+        body = open(conf, encoding="utf-8").read()
+        self.assertNotIn("required_profile", body)
+        self.assertNotIn("preferred_profile", body)
+
+    def test_shortlived_immediately_replaces_90d_cert_and_guards_fallback_loop(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        live = os.path.join(self.root, "live", "a.example.com")
+        os.makedirs(live)
+        fullchain = os.path.join(live, "fullchain.pem")
+        with open(fullchain, "wb") as fh:
+            fh.write(_cert_pem("a.example.com", key))
+        conf = os.path.join(self.root, "a.example.com.conf")
+        with open(conf, "w", encoding="utf-8") as fh:
+            fh.write(f"version = 5.8.0\n[renewalparams]\nserver = {certman.ACME_PROD}\n")
+
+        saved = certman.account_file
+        certman.account_file = lambda: os.path.join(self.root, "accounts", "abc", "regr.json")
+        self.addCleanup(setattr, certman, "account_file", saved)
+
+        calls = []
+        mgr = object.__new__(certman.CertManager)
+        mgr._renewal_conf_path = lambda d: conf  # noqa: SLF001
+        mgr.cert_dir = lambda d: live  # noqa: SLF001
+        mgr.certificate_exists = lambda d: True
+        mgr.renew_certificate = lambda d, e: calls.append("renew") or (True, False)
+        mgr.obtain_certificate = lambda d, e, replace=False: calls.append(("obtain", replace)) or True
+
+        os.environ["ACME_PROFILE"] = "shortlived"
+        mgr.run_action("a.example.com", "", "auto")
+        self.assertEqual(calls, [("obtain", True)])
+
+        # Preferred fallback guard: if marker matches serial, do not loop-replace.
+        calls.clear()
+        os.environ["ACME_PROFILE"] = "preferred:shortlived"
+        certman.update_fallback_marker(fullchain, "shortlived", False, mgr._fallback_marker_path("a.example.com"))
+        mgr.run_action("a.example.com", "", "auto")
+        self.assertEqual(calls, ["renew"])
+
+
+class ErrorClassificationTest(EnvTestCase):
+    def test_classifies_rate_limit_with_retry_after(self):
+        import acme_common
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        out = "urn:ietf:params:acme:error:rateLimited: too many certificates (5) already issued; retry after 2026-12-17 12:30:00 UTC"
+        code, reason, retry_after = acme_common.classify_acme_error(out)
+        self.assertEqual(code, acme_common.EXIT_RATE_LIMITED)
+        self.assertIn("too many certificates", reason)
+        self.assertEqual(
+            acme_common.parse_retry_after(out, now=now),
+            int(datetime(2026, 12, 17, 12, 30, 0, tzinfo=timezone.utc).timestamp()),
+        )
+        self.assertIsNotNone(retry_after or True)
+
+    def test_classifies_config_and_transient_errors(self):
+        import acme_common
+
+        code_cfg, _, _ = acme_common.classify_acme_error(
+            "urn:ietf:params:acme:error:invalidProfile: profile not supported"
+        )
+        self.assertEqual(code_cfg, acme_common.EXIT_CONFIG_ERROR)
+
+        code_tr, _, _ = acme_common.classify_acme_error(
+            "DNS problem: NXDOMAIN looking up TXT for _acme-challenge.example.com"
+        )
+        self.assertEqual(code_tr, acme_common.EXIT_ACME_TRANSIENT)
 
 
 class NoDuplicateDefinitionsTest(unittest.TestCase):

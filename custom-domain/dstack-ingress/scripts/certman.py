@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 
-import deterministic_key
 import argparse
 import glob
 import os
@@ -16,24 +15,25 @@ from urllib.parse import urlparse
 
 from cryptography import x509
 
-# Add script directory to path to import dns_providers
+# Add script directory to path to import dns_providers and acme_common
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import deterministic_key  # noqa: E402
+from acme_common import (  # noqa: E402
+    EXIT_ACME_TRANSIENT,
+    EXIT_CONFIG_ERROR,
+    EXIT_TRANSIENT,
+    classify_acme_error,
+    clear_domain_failure,
+    needs_shortlived_replacement,
+    parse_acme_profile,
+    redact,
+    safe_domain_key,
+    update_fallback_marker,
+    write_domain_failure,
+)
+
 LETSENCRYPT_DIR = "/etc/letsencrypt"
-
-
-# DNS credentials certbot plugins may echo back, e.g. lexicon's Namecheap
-# client puts ApiKey in the request URL that ends up in error messages.
-SECRET_ENV_VARS = ("CLOUDFLARE_API_TOKEN", "LINODE_API_TOKEN", "NAMECHEAP_API_KEY")
-
-
-def redact(text: str) -> str:
-    """Mask DNS provider credentials in certbot output before it is logged."""
-    for name in SECRET_ENV_VARS:
-        secret = os.environ.get(name, "").strip()
-        if secret:
-            text = text.replace(secret, "***")
-    return text
 
 
 def renewal_due(cert: x509.Certificate, now: datetime) -> bool:
@@ -214,6 +214,16 @@ class CertManager:
             print(f"Failed to setup credentials file for {self.provider_type}")
         return result
 
+    def _profile_cli_args(self) -> List[str]:
+        profile, required = parse_acme_profile()
+        if not profile:
+            return []
+        flag = "--required-profile" if required else "--preferred-profile"
+        return [flag, profile]
+
+    def _fallback_marker_path(self, domain: str) -> str:
+        return os.path.join(LETSENCRYPT_DIR, f".profile-fallback-{safe_domain_key(domain)}")
+
     def _build_certbot_command(self, action: str, domain: str, email: str,
                                extra_args: Tuple[str, ...] = ()) -> List[str]:
         """Build certbot command using provider configuration."""
@@ -240,6 +250,7 @@ class CertManager:
                 else:
                     base_cmd.append("--register-unsafely-without-email")
                 base_cmd.extend(extra_args)
+                base_cmd.extend(self._profile_cli_args())
                 base_cmd.extend(["-d", domain])
             # For `renew`, certbot reuses the authenticator + hooks saved in the
             # renewal config from the initial `certonly`, so we don't re-specify
@@ -277,6 +288,7 @@ class CertManager:
 
         if action == "certonly":
             base_cmd.extend(extra_args)
+            base_cmd.extend(self._profile_cli_args())
             base_cmd.extend(["--agree-tos", "--no-eff-email"])
             # The ACME contact address is optional (RFC 8555 section 7.3), and
             # it is published: the account document is served as attestation
@@ -322,22 +334,30 @@ class CertManager:
         """
         print(f"Obtaining certificate for {domain} using {self.provider_type}")
 
+        self.last_error_code = EXIT_TRANSIENT
+
         # Ensure plugin is installed
         if not self.install_plugin():
-            print(
-                f"Failed to install plugin for {self.provider_type}", file=sys.stderr)
+            msg = f"Failed to install plugin for {self.provider_type}"
+            print(msg, file=sys.stderr)
+            self.last_error_code = EXIT_CONFIG_ERROR
+            write_domain_failure(domain, EXIT_CONFIG_ERROR, msg)
             return False
 
         # Validate credentials before proceeding
         if not self.provider.validate_credentials():
-            print(
-                f"Failed to validate credentials for {self.provider_type}", file=sys.stderr)
+            msg = f"Failed to validate credentials for {self.provider_type}"
+            print(msg, file=sys.stderr)
+            self.last_error_code = EXIT_CONFIG_ERROR
+            write_domain_failure(domain, EXIT_CONFIG_ERROR, msg)
             return False
 
         # Setup credentials file
         if not self.setup_credentials():
-            print(
-                f"Failed to setup credentials for {self.provider_type}", file=sys.stderr)
+            msg = f"Failed to setup credentials for {self.provider_type}"
+            print(msg, file=sys.stderr)
+            self.last_error_code = EXIT_CONFIG_ERROR
+            write_domain_failure(domain, EXIT_CONFIG_ERROR, msg)
             return False
 
         key = None
@@ -368,7 +388,18 @@ class CertManager:
 
             if result.returncode == 0:
                 if key is not None and not self._install_deterministic(domain, staging, key):
+                    self.last_error_code = EXIT_TRANSIENT
+                    write_domain_failure(
+                        domain, EXIT_TRANSIENT,
+                        f"Certificate issued for {domain} does not carry the derived key",
+                    )
                     return False
+                clear_domain_failure(domain)
+                profile, required = parse_acme_profile()
+                fullchain = os.path.join(self.cert_dir(domain), "fullchain.pem")
+                update_fallback_marker(
+                    fullchain, profile, required, self._fallback_marker_path(domain)
+                )
                 print(f"✓ Certificate obtained successfully for {domain}")
                 return True
             else:
@@ -392,14 +423,24 @@ class CertManager:
                 if stdout_output:
                     print(f"stdout: {redact(stdout_output)}")
 
+                code, reason, retry_after = classify_acme_error(
+                    f"{error_output}\n{stdout_output}"
+                )
+                self.last_error_code = code
+                write_domain_failure(domain, code, reason, retry_after)
                 return False
 
         except subprocess.TimeoutExpired:
-            print(f"Certbot command timed out after {timeout} seconds",
-                  file=sys.stderr)
+            msg = f"Certbot command timed out after {timeout} seconds"
+            print(msg, file=sys.stderr)
+            self.last_error_code = EXIT_ACME_TRANSIENT
+            write_domain_failure(domain, EXIT_ACME_TRANSIENT, msg)
             return False
         except Exception as e:
-            print(f"Error running certbot: {redact(str(e))}", file=sys.stderr)
+            msg = f"Error running certbot: {redact(str(e))}"
+            print(msg, file=sys.stderr)
+            self.last_error_code = EXIT_TRANSIENT
+            write_domain_failure(domain, EXIT_TRANSIENT, msg)
             return False
         finally:
             if key is not None:
@@ -459,9 +500,11 @@ class CertManager:
         Returns:
             (success, renewed): success status and whether renewal was actually performed
         """
+        self.last_error_code = EXIT_TRANSIENT
         if deterministic_key.enabled():
             if not self._deterministic_renewal_due(domain):
                 print(f"Certificate for {domain} is not due for renewal")
+                clear_domain_failure(domain)
                 return True, False
             success = self.obtain_certificate(domain, email)
             return success, success
@@ -470,10 +513,14 @@ class CertManager:
 
         # Ensure plugin is installed
         if not self.install_plugin():
-            print(f"Failed to install plugin for renewal", file=sys.stderr)
+            msg = "Failed to install plugin for renewal"
+            print(msg, file=sys.stderr)
+            self.last_error_code = EXIT_CONFIG_ERROR
+            write_domain_failure(domain, EXIT_CONFIG_ERROR, msg)
             return False, False
 
         self.apply_renewal_window(domain)
+        self.apply_acme_profile(domain)
         cmd = self._build_certbot_command("renew", domain, "")
         timeout = self._certbot_timeout()
 
@@ -485,10 +532,16 @@ class CertManager:
             error_output = result.stderr.strip() if result.stderr else ""
 
             if result.returncode == 0:
+                clear_domain_failure(domain)
                 # Check if certbot actually renewed anything
                 if "No renewals were attempted" in stdout_output:
                     print("No certificates need renewal")
                     return True, False
+                profile, required = parse_acme_profile()
+                fullchain = os.path.join(self.cert_dir(domain), "fullchain.pem")
+                update_fallback_marker(
+                    fullchain, profile, required, self._fallback_marker_path(domain)
+                )
                 print(f"✓ Certificate renewal completed")
                 return True, True
             else:
@@ -500,6 +553,7 @@ class CertManager:
                     print(f"Plugin arguments not recognized by certbot")
                 elif "No renewals were attempted" in stdout_output:
                     print(f"No certificates need renewal")
+                    clear_domain_failure(domain)
                     return True, False  # Success but no renewal needed
                 elif "DNS problem" in error_output or "DNS problem" in stdout_output:
                     print(f"DNS validation failed during renewal")
@@ -509,18 +563,28 @@ class CertManager:
                 if stdout_output:
                     print(f"stdout: {redact(stdout_output)}")
 
+                code, reason, retry_after = classify_acme_error(
+                    f"{error_output}\n{stdout_output}"
+                )
+                self.last_error_code = code
+                write_domain_failure(domain, code, reason, retry_after)
                 return False, False
 
         except subprocess.TimeoutExpired:
-            print(
+            msg = (
                 f"Certbot renew for {domain} timed out after {timeout} seconds. "
                 f"If this provider needs a longer DNS propagation wait, raise "
-                f"CERTBOT_TIMEOUT.",
-                file=sys.stderr,
+                f"CERTBOT_TIMEOUT."
             )
+            print(msg, file=sys.stderr)
+            self.last_error_code = EXIT_ACME_TRANSIENT
+            write_domain_failure(domain, EXIT_ACME_TRANSIENT, msg)
             return False, False
         except Exception as e:
-            print(f"Error running certbot: {redact(str(e))}", file=sys.stderr)
+            msg = f"Error running certbot: {redact(str(e))}"
+            print(msg, file=sys.stderr)
+            self.last_error_code = EXIT_TRANSIENT
+            write_domain_failure(domain, EXIT_TRANSIENT, msg)
             return False, False
 
     @classmethod
@@ -720,9 +784,73 @@ class CertManager:
             return
         print(f"Renewal window for {domain} set to {days} days before expiry")
 
+    def apply_acme_profile(self, domain: str) -> None:
+        """Persist or clear required_profile / preferred_profile in [renewalparams]."""
+        profile, required = parse_acme_profile()
+        path = self._renewal_conf_path(domain)
+        if not os.path.isfile(path):
+            return
+
+        try:
+            with open(path, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except OSError as exc:
+            print(f"Warning: cannot read {path}: {exc}", file=sys.stderr)
+            return
+
+        desired_key = "required_profile" if required else "preferred_profile"
+        desired_line = f"{desired_key} = {profile}" if profile else None
+
+        out: List[str] = []
+        in_renewalparams = False
+        inserted = False
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("["):
+                if in_renewalparams and desired_line and not inserted:
+                    out.append(desired_line)
+                    inserted = True
+                in_renewalparams = stripped == "[renewalparams]"
+                out.append(line)
+                continue
+            if in_renewalparams and re.match(
+                r"\s*(required_profile|preferred_profile)\s*=", line
+            ):
+                continue
+            out.append(line)
+
+        if desired_line and not inserted:
+            if not in_renewalparams:
+                out.append("[renewalparams]")
+            out.append(desired_line)
+
+        if out == lines:
+            return
+
+        tmp = f"{path}.dstack-tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(out) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except OSError as exc:
+            print(f"Warning: cannot write {path}: {exc}", file=sys.stderr)
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return
+
+        if desired_line:
+            print(f"ACME profile for {domain} set to {desired_line}")
+        else:
+            print(f"ACME profile for {domain} cleared; CA default applies")
+
     def register_account(self, email: str) -> bool:
         """Create the ACME account without issuing, so the CAA can name it
         before the first order."""
+        self.last_error_code = EXIT_TRANSIENT
         cmd = self._get_certbot_command() + [
             "register", "--non-interactive", "--agree-tos", "--no-eff-email",
             "--server", acme_server()]
@@ -732,9 +860,12 @@ class CertManager:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
             print("ACME account registration timed out", file=sys.stderr)
+            self.last_error_code = EXIT_ACME_TRANSIENT
             return False
         if result.returncode != 0 or not self.acme_account_exists():
+            err = f"{result.stderr or ''}\n{result.stdout or ''}"
             print(f"ACME account registration failed: {redact(result.stderr.strip())}", file=sys.stderr)
+            self.last_error_code, _, _ = classify_acme_error(err)
             return False
         print(f"✓ ACME account registered with {acme_server()}")
         return True
@@ -791,6 +922,21 @@ class CertManager:
                 # a broken renewal config, which re-issuing would not repair.
                 server = acme_server()
             if server == acme_server() and self._lineage_account_current(domain):
+                profile, required = parse_acme_profile()
+                fullchain = os.path.join(self.cert_dir(domain), "fullchain.pem")
+                if needs_shortlived_replacement(
+                    fullchain,
+                    profile,
+                    required,
+                    acme_server(),
+                    self._fallback_marker_path(domain),
+                ):
+                    print(
+                        f"Certificate for {domain} has >10d lifetime; replacing immediately "
+                        f"under ACME_PROFILE={os.environ.get('ACME_PROFILE', '')}"
+                    )
+                    success = self.obtain_certificate(domain, email, replace=True)
+                    return success, success
                 success, renewed = self.renew_certificate(domain, email)
                 return success, renewed  # Only generate evidence if actually renewed
             if server != acme_server():
@@ -861,7 +1007,9 @@ def main():
             )
 
         if args.action == "register":
-            sys.exit(0 if manager.register_account(args.email) else 1)
+            if manager.register_account(args.email):
+                sys.exit(0)
+            sys.exit(getattr(manager, "last_error_code", EXIT_TRANSIENT))
 
         # Domain is required for certificate operations
         if not args.domain:
@@ -876,7 +1024,7 @@ def main():
         )
 
         if not success:
-            sys.exit(1)
+            sys.exit(getattr(manager, "last_error_code", EXIT_TRANSIENT))
 
         # Exit with code 2 if no evidence generation is needed (no renewal was performed)
         if not needs_evidence:
