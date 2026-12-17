@@ -27,7 +27,7 @@ sed \
   -e "s|/etc/ssh|$tmp/ssh|g" \
   -e "s|/run/sshd|$tmp/run|g" \
   -e "s|/var/run/dstack.sock|$tmp/dstack.sock|g" \
-  -e "s|/usr/sbin/sshd|$tmp/bin/sshd|g" \
+  -e "s|/usr/local/sbin/run-ssh-gateway.sh|$tmp/bin/sshd|g" \
   "$root/entrypoint.sh" > "$tmp/entrypoint.sh"
 chmod +x "$tmp/entrypoint.sh"
 
@@ -122,9 +122,9 @@ if grep -Fxq "$sibling_instance_id" "$tmp/ssh/auth_principals"; then
   echo 'sibling instance ID must not be an authorized principal' >&2
   exit 1
 fi
-grep -Fxq "TrustedUserCAKeys=$tmp/ssh/user_ca_keys" "$tmp/sshd-args"
-grep -Fxq "AuthorizedPrincipalsFile=$tmp/ssh/auth_principals" "$tmp/sshd-args"
-grep -Fxq "AuthorizedKeysFile=none" "$tmp/sshd-args"
+printf '%s\n' "$tmp/ssh/user_ca_keys" "$tmp/ssh/auth_principals" | cmp - "$tmp/sshd-args"
+grep -Fq 'AuthorizedKeysFile=none' "$root/run-ssh-gateway.sh"
+grep -Fxq 'ListenAddress 127.0.0.1' "$root/sshd_config"
 grep -Fxq 'PasswordAuthentication no' "$root/sshd_config"
 if grep -q 'KexAlgorithms' "$root/sshd_config" "$tmp/sshd-args"; then
   echo 'OpenSSH default key exchange must remain enabled' >&2
