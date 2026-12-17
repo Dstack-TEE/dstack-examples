@@ -163,7 +163,7 @@ ensure_placeholder_certs() {
 }
 
 process_domain() {
-    local domain="$1"
+    local domain="$1" rc=0
 
     # No wildcard check here: reject_wildcards has already refused to start over
     # the same domain list, which cannot change while the container runs.
@@ -173,8 +173,10 @@ process_domain() {
     # pin accounturi. Without this the operator would have to add CAA in a
     # second pass, after the account exists.
     if ! legoman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"}; then
+        rc=$?
         echo "Error: failed to register the ACME account" >&2
-        exit 1
+        acme_common.py record-error --domain "$domain" --code "$rc" --reason "failed to register ACME account" || true
+        return "$rc"
     fi
 
     local account_uri caa_value
@@ -203,7 +205,8 @@ process_domain() {
         --challenge tls-alpn-01 \
         --mode "$DNS_SETUP_MODE"; then
         echo "Error: required DNS records for $domain are not in place" >&2
-        exit 1
+        acme_common.py record-error --domain "$domain" --code 1 --reason "required DNS records for $domain are not in place" || true
+        return 1
     fi
 
     # Public DNS being correct is not the same as the gateway acting on it. The
@@ -224,6 +227,10 @@ process_domain() {
 
     legoman.py auto --domain "$domain" ${ACME_EMAIL:+--email "$ACME_EMAIL"}
 }
+
+if [ "${DSTACK_LIB_ONLY:-false}" = "true" ]; then
+    return 0
+fi
 
 reject_wildcards
 setup_py_env
@@ -246,6 +253,6 @@ evidence_start_server
 # The only certificate loop. An earlier split between a one-shot bootstrap and
 # a renewal daemon raced for lego's challenge port, and the loser still spent
 # one of Let's Encrypt's five failed validations per hostname/hour.
-cert_loop &
+certloop.py --mode tls-alpn-01 --daemon &
 
 exec "$@"
