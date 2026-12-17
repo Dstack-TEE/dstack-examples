@@ -41,7 +41,10 @@ principals=$(
         then . else error("missing or invalid " + $name + " (expected 40 lowercase hex characters)") end;
       if length != 1 or (.[0] | type) != "object"
       then error("expected one /Info JSON object")
-      else .[0] | id("app_id"), id("instance_id") end' "$info_response"
+      else
+        .[0] | id("app_id"),
+        (if has("instance_id") and .instance_id != "" then id("instance_id") else empty end)
+      end' "$info_response"
 ) || {
   echo "could not validate IDs in /Info response from $dstack_socket" >&2
   exit 1
@@ -72,7 +75,12 @@ fi
 
 printf '%s\n' "$SSH_USER_CA_KEYS" > "$ca_file"
 printf '%s\n' "$principals" > "$ssh_config_dir/auth_principals"
-echo "SSH: accepting app and instance certificates from $ca_count CA key(s)" >&2
+instance_principal=$(printf '%s\n' "$principals" | sed -n '2p')
+if [ -z "$instance_principal" ]; then
+  echo 'no instance ID; accepting app-scoped certificates only' >&2
+else
+  echo "SSH: accepting app and instance certificates from $ca_count CA key(s)" >&2
+fi
 
 key=$host_keys_dir/ssh_host_ed25519_key
 [ -f "$key" ] || ssh-keygen -q -t ed25519 -N '' -f "$key"

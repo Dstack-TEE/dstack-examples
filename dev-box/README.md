@@ -38,9 +38,9 @@ volumes:
 
 ## Certificate policy
 
-Startup requires at least one valid Ed25519 CA public key. Missing guest-agent data, an invalid `/Info` response, or a missing/invalid ID also fails startup; there is no fallback authentication path. dstack encodes both `app_id` and `instance_id` as 20-byte identities, represented by 40 lowercase hexadecimal characters without a `0x` prefix. Startup writes both values from the same `/Info` reply to `AuthorizedPrincipalsFile`.
+The dev box reads the app and instance IDs in one `/Info` response from the guest agent. IDs are 40 lowercase hexadecimal characters without a `0x` prefix. Startup requires a valid `app_id`. If `instance_id` is absent or an empty string (for example, with `no_instance_id`), startup logs `no instance ID; accepting app-scoped certificates only`. Any other invalid value, including `null`, stops startup.
 
-`sshd` accepts only OpenSSH user certificates signed by a configured CA, valid at the time of login, whose principals include either this CVM's `instance_id` or its `app_id`. An instance ID scopes a certificate to one CVM; a sibling CVM of the same app has a different instance ID. The app ID principal deliberately authorizes the certificate across instances of that app. Prefer issuing instance-scoped certificates; use app-scoped certificates only when cross-instance access is intended.
+`sshd` accepts only current OpenSSH user certificates signed by a configured CA. The certificate must list either the app ID or, when available, this CVM's instance ID. Prefer the instance ID to limit access to one CVM. An app-ID certificate works across all instances of that app that trust the signing CA.
 
 The dev box does not consult raw public-key files or external key configuration. Password and keyboard-interactive authentication are disabled. The OpenSSH 10.6 default key exchange prefers `mlkem768x25519-sha256`. To migrate, replace the previous raw-key environment entry with the CA, mount the guest socket, and obtain a certificate before switching images. Rotating the CA changes the compose hash; list both keys during the overlap.
 
@@ -70,7 +70,7 @@ Host my-app
     ProxyCommand openssl s_client -quiet -connect <id>-22.<gateway-domain>:443 -servername <id>-22.<gateway-domain> -verify_hostname <id>-22.<gateway-domain> -verify_return_error
 ```
 
-Use the target instance ID for `<id>`. An app ID can route to a sibling instance, which will reject an instance-scoped certificate. Replace `<gateway-domain>` with the gateway base domain of the node the CVM runs on, for example `dstack-pha-prod15.phala.network`. Change `443` if your gateway uses a different port.
+Use the target instance ID for `<id>` when connecting to one specific CVM. To reach a dev box that has no instance ID, route with the app ID instead: replace every `<id>` with the literal app ID, and issue a certificate with the app ID as its principal (as shown above). App-ID routing can select a sibling instance, so an instance-scoped certificate may be rejected there. Replace `<gateway-domain>` with the gateway base domain of the node the CVM runs on, for example `dstack-pha-prod15.phala.network`. Change `443` if your gateway uses a different port.
 
 > [!NOTE]
 > On macOS the system `openssl` is LibreSSL, which can time out with this `ProxyCommand`. Install OpenSSL with `brew install openssl` and make sure it's first on your `PATH`.
