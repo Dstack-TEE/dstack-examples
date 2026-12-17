@@ -24,6 +24,15 @@ curl -sf --retry 30 --retry-all-errors --retry-delay 1 \
   echo "cannot read app_id and instance_id from $dstack_socket" >&2
   exit 1
 }
+# jq 1.7.1 can ignore a raw NUL and a JSON suffix after it. Reject NULs
+# byte-for-byte before parsing so the single-object check covers the full body.
+# Both tr and cmp only read the response.
+# shellcheck disable=SC2094
+if ! LC_ALL=C tr -d '\000' < "$info_response" | cmp -s - "$info_response"; then
+  echo "could not validate IDs in /Info response from $dstack_socket" >&2
+  exit 1
+fi
+
 principals=$(
   jq -ers '
       def id($name):
