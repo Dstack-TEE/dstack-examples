@@ -95,7 +95,9 @@ Use the target instance ID for `<id>` when connecting to one specific CVM. To re
 
 From a local console or an existing dev-box session, use `host-shell ss -ltn` to check the gateway listener on port 22 and the SSH backend on `127.0.0.1:2222`. From the host network namespace the loopback backend accepts ordinary SSH with a valid certificate; it is not a public port. Check the container log for the certificate ID and the client address. If a connection closes before the SSH banner, check the port policy and WireGuard peer list first.
 
-The container shares the guest network namespace. It reserves policy rule priority and table 10222 for TCP replies from `127.0.0.1:2222` on loopback, and filters port 22 at INPUT. Inspect with `host-shell ip -4 rule show`, `host-shell ip -4 route show table 10222` and `host-shell iptables -S INPUT`. It does not change the main routing table. Transparent forwarding currently supports IPv4 client addresses.
+The container shares the guest network namespace. It reserves policy rule priority and table 10222 for TCP replies from `127.0.0.1:2222` on loopback, and filters port 22 at INPUT. Inspect with `host-shell ip -4 rule show`, `host-shell ip -4 route show table 10222` and `host-shell iptables -S INPUT`. It does not change the main routing table.
+
+**IPv6 client addresses are not supported; Phala Cloud ingress is IPv4-only.** An IPv6 source in the PROXY header is rejected before an SSH banner, not forwarded to another service. Startup logs `ssh gateway: IPv6 client addresses unsupported; rejecting IPv6 PROXY sources via [ff02::1]:0`. A rejected connection logs `failed to establish upstream connection` with `targetAddr` set to `[ff02::1]:0` (an invalid TCP destination).
 
 ## What you get
 

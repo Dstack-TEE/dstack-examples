@@ -76,9 +76,11 @@ ip -4 -N -j route show table all | jq -e --arg t "$route_table" \
 ip -4 route add local default dev lo table "$route_table" proto "$owner_proto"
 ip -4 rule add priority "$rule_priority" protocol "$owner_proto" iif lo from 127.0.0.1/32 ipproto tcp sport "$sshd_port" lookup "$route_table"
 
-# IPv6 listener/routing is deliberately not opened: the trusted peer source
-# inventory and ssh gateway path here are IPv4-only.
-echo 'ssh gateway: IPv6 transparent SSH disabled; only IPv4 gateway peers are trusted' >&2
+# The packaged proxy has no "disable IPv6" flag. TCP cannot connect to a
+# multicast destination, and port zero cannot select a local service. Reject
+# IPv6 immediately rather than using the proxy's default [::1]:443 backend.
+readonly reject_v6='[ff02::1]:0'
+echo "ssh gateway: IPv6 client addresses unsupported; rejecting IPv6 PROXY sources via $reject_v6" >&2
 
 # Reject plain/non-WireGuard TCP SSH before it can reach go-mmproxy. The unique
 # comment lets stale cleanup touch only this helper's exact firewall rule.
@@ -88,7 +90,7 @@ done
 iptables -I INPUT 1 -p tcp --dport 22 '!' -i 'dstack-wg+' -m comment --comment dstack-ssh-ppv2 -j DROP
 owned_firewall=1
 
-"$bin" -l "$listen" -4 "$sshd_target" -p tcp -allowed-subnets "$allow_file" &
+"$bin" -l "$listen" -4 "$sshd_target" -6 "$reject_v6" -p tcp -v 1 -allowed-subnets "$allow_file" &
 mmproxy_pid=$!
 /usr/sbin/sshd -D -e \
   -o TrustedUserCAKeys="$ca_file" \
