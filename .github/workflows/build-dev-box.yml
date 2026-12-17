@@ -55,9 +55,9 @@ jobs:
             version=$(ssh -V 2>&1)
             echo "$version"
             echo "$version" | grep -Eq "^OpenSSH_10[.]6p2([[:space:],]|$)"
-            client_kex=$(ssh -G localhost | grep "^kexalgorithms " | cut -d " " -f2 | cut -d, -f1)
+            client_kex=$(ssh -G localhost | grep -i "^kexalgorithms " | cut -d " " -f2 | cut -d, -f1)
             test "$client_kex" = mlkem768x25519-sha256
-            server_kex=$(/usr/sbin/sshd -G -f /etc/ssh/sshd_config | grep "^kexalgorithms " | cut -d " " -f2 | cut -d, -f1)
+            server_kex=$(/usr/sbin/sshd -G -f /etc/ssh/sshd_config | grep -i "^kexalgorithms " | cut -d " " -f2 | cut -d, -f1)
             echo "Preferred KEX: client=$client_kex server=$server_kex"
             test "$server_kex" = mlkem768x25519-sha256
           '
