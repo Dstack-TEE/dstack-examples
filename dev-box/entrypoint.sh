@@ -16,37 +16,39 @@ fi
 # Capture the complete response first. A failed curl may still have emitted a
 # partial body; never parse or trust that output. Validate both IDs together
 # from exactly one JSON object returned by this single /Info request.
-info_response=$(
-  curl -sf --retry 30 --retry-all-errors --retry-delay 1 \
-    --unix-socket "$dstack_socket" http://localhost/Info
-) || {
+# A shell variable would silently discard NULs from malformed JSON.
+info_response=$(mktemp)
+trap 'rm -f "$info_response"' EXIT
+curl -sf --retry 30 --retry-all-errors --retry-delay 1 \
+  --unix-socket "$dstack_socket" http://localhost/Info >"$info_response" || {
   echo "cannot read app_id and instance_id from $dstack_socket" >&2
   exit 1
 }
 principals=$(
-  printf '%s\n' "$info_response" |
-    jq -ers '
+  jq -ers '
       def id($name):
         .[$name] |
         if type == "string" and length == 40 and test("^[0-9a-f]{40}$")
         then . else error("missing or invalid " + $name + " (expected 40 lowercase hex characters)") end;
       if length != 1 or (.[0] | type) != "object"
       then error("expected one /Info JSON object")
-      else .[0] | id("app_id"), id("instance_id") end'
+      else .[0] | id("app_id"), id("instance_id") end' "$info_response"
 ) || {
   echo "could not validate IDs in /Info response from $dstack_socket" >&2
   exit 1
 }
 
+rm -f "$info_response"
+trap - EXIT
+
 ca_file=$ssh_config_dir/user_ca_keys
 ca_count=0
-while IFS= read -r ca_key || [ -n "$ca_key" ]; do
-  [ -n "$ca_key" ] || continue
-  case $ca_key in
-    ssh-ed25519\ *) ;;
-    *) echo "SSH_USER_CA_KEYS entries must be usable ed25519 public keys" >&2; exit 1 ;;
-  esac
-  if ! printf '%s\n' "$ca_key" | ssh-keygen -l -f - >/dev/null 2>&1; then
+# Fingerprinting a whole line can treat a malformed first field as options.
+# Only validate the declared key type and its immediately following blob.
+while read -r key_type blob _; do
+  [ -n "$key_type" ] || continue
+  if [ "$key_type" != ssh-ed25519 ] ||
+     ! printf '%s %s\n' "$key_type" "$blob" | ssh-keygen -l -f - >/dev/null 2>&1; then
     echo "SSH_USER_CA_KEYS entries must be usable ed25519 public keys" >&2
     exit 1
   fi
