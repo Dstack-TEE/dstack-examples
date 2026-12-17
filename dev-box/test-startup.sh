@@ -100,9 +100,9 @@ expect_failure 'multiline app ID' "$ca_key" '{"app_id":"0123456789abcdef01234567
 grep -q 'app_id' "$tmp/failure.out"
 expect_failure 'valid app ID followed by escaped newline and second ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567\n1123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
 grep -q 'app_id' "$tmp/failure.out"
-expect_failure 'missing instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567"}' 0
-grep -q 'instance_id' "$tmp/failure.out"
-expect_failure 'empty instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":""}' 0
+# Missing and empty instance IDs are supported app-only startup modes.
+# Present malformed values (including null) remain fatal.
+expect_failure 'null instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":null}' 0
 grep -q 'instance_id' "$tmp/failure.out"
 expect_failure 'malformed instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"instance-id"}' 0
 grep -q 'instance_id' "$tmp/failure.out"
@@ -130,6 +130,24 @@ if grep -q 'KexAlgorithms' "$root/sshd_config" "$tmp/sshd-args"; then
   echo 'OpenSSH default key exchange must remain enabled' >&2
   exit 1
 fi
+# Subsequent app-only starts must overwrite (not retain) the prior instance
+# principal, and emit the exact fallback notice once for both response shapes.
+for instance_response in missing empty; do
+  if [ "$instance_response" = missing ]; then
+    response='{"app_id":"0123456789abcdef0123456789abcdef01234567"}'
+  else
+    response='{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":""}'
+  fi
+  SSH_USER_CA_KEYS="$ca_key" TEST_RESPONSE="$response" run_entrypoint >"$tmp/$instance_response.out" 2>&1
+  [ "$(cat "$tmp/ssh/auth_principals")" = "$app_id" ] || {
+    echo "app-only startup retained an unexpected principal ($instance_response instance_id)" >&2
+    exit 1
+  }
+  [ "$(grep -Fxc 'no instance ID; accepting app-scoped certificates only' "$tmp/$instance_response.out")" -eq 1 ] || {
+    echo "app-only startup did not emit the exact fallback notice once ($instance_response instance_id)" >&2
+    exit 1
+  }
+done
 [ ! -e "$tmp/ssh/authorized_keys" ]
 [ -f "$tmp/host-keys/ssh_host_ed25519_key" ]
 [ -d "$tmp/run" ]

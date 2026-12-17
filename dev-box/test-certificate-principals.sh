@@ -27,7 +27,12 @@ jq -n --arg key "$SSH_AUTHORIZED_KEYS" '{ssh_authorized_keys:$key}' >/host/dstac
 if /usr/local/bin/entrypoint 2>missing.log; then exit 1; fi
 grep -F 'SSH_USER_CA_KEYS' missing.log
 
-python3 - "$app" "$instance" <<'PY' &
+case $1 in
+  dual) guest_instance=$instance; valid_cert=current.pub ;;
+  app-only) guest_instance=''; valid_cert='app-wide.pub' ;;
+  *) exit 1 ;;
+esac
+python3 - "$app" "$guest_instance" <<'PY' &
 import http.server, json, socketserver, sys
 
 class Guest(http.server.BaseHTTPRequestHandler):
@@ -77,13 +82,20 @@ connect() {
 }
 reject() {
   # A connection error or PerSourcePenalties is not an authentication rejection.
-  connect user current.pub
+  connect user "$valid_cert"
   if connect "$@" 2>denied.log; then echo "Unexpected acceptance: $*" >&2; exit 1; fi
   grep -F 'Permission denied (publickey)' denied.log
   echo "Rejected: $*"
 }
-connect user current.pub
 connect user app-wide.pub
+if [[ $1 == app-only ]]; then
+  printf '%s\n' "$app" | cmp - /etc/ssh/auth_principals
+  grep -Fx 'no instance ID; accepting app-scoped certificates only' sshd.log
+  reject user current.pub
+  echo 'App-only SSH checks passed'
+  exit 0
+fi
+connect user current.pub
 printf '%s\n%s\n' "$app" "$instance" | cmp - /etc/ssh/auth_principals
 reject injected
 reject user

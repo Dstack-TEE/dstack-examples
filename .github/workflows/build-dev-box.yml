@@ -66,8 +66,10 @@ jobs:
         if: matrix.runner == 'first'
         run: |
           dev-box/test-startup.sh
-          docker run --rm -i --network none --entrypoint /bin/bash \
-            -e DEV_BOX_TEST=isolated check -s < dev-box/test-certificate-principals.sh
+          for scope in dual app-only; do
+            docker run --rm -i --network none --entrypoint /bin/bash \
+              -e DEV_BOX_TEST=isolated check -s -- "$scope" < dev-box/test-certificate-principals.sh
+          done
       - name: Record OCI manifest digest
         run: |
           set -euo pipefail
