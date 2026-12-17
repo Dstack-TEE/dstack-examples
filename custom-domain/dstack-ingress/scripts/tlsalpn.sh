@@ -30,20 +30,22 @@ DNS_SETTLE_SECONDS=${DNS_SETTLE_SECONDS:-30}
 
 # All three are written into haproxy.cfg, so they get the same treatment as the
 # settings entrypoint.sh checks.
-if ! TLSALPN_ADDRESS=$(sanitize_host "$TLSALPN_ADDRESS" "TLSALPN_ADDRESS"); then
-    exit 1
-fi
-if ! TLSALPN_PORT=$(sanitize_port "$TLSALPN_PORT" "TLSALPN_PORT"); then
-    exit 1
-fi
-if ! TLS_TERMINATE_PORT=$(sanitize_port "$TLS_TERMINATE_PORT" "TLS_TERMINATE_PORT"); then
-    exit 1
-fi
+if [ "${DSTACK_LIB_ONLY:-false}" != "true" ]; then
+    if ! TLSALPN_ADDRESS=$(sanitize_host "$TLSALPN_ADDRESS" "TLSALPN_ADDRESS"); then
+        exit 1
+    fi
+    if ! TLSALPN_PORT=$(sanitize_port "$TLSALPN_PORT" "TLSALPN_PORT"); then
+        exit 1
+    fi
+    if ! TLS_TERMINATE_PORT=$(sanitize_port "$TLS_TERMINATE_PORT" "TLS_TERMINATE_PORT"); then
+        exit 1
+    fi
 
-if ! DNS_SETTLE_SECONDS=$(sanitize_nonnegative_integer "$DNS_SETTLE_SECONDS" "DNS_SETTLE_SECONDS"); then
-    exit 1
+    if ! DNS_SETTLE_SECONDS=$(sanitize_nonnegative_integer "$DNS_SETTLE_SECONDS" "DNS_SETTLE_SECONDS"); then
+        exit 1
+    fi
 fi
-export LEGO_BIN LEGO_PATH TLSALPN_ADDRESS TLSALPN_PORT
+export LEGO_BIN LEGO_PATH TLSALPN_ADDRESS TLSALPN_PORT TLS_TERMINATE_PORT DNS_SETTLE_SECONDS
 
 # lego stores certificates under $LEGO_PATH/certificates/<domain>.{crt,key};
 # the .crt already holds the full chain.

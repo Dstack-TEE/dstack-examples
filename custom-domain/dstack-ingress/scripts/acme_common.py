@@ -191,14 +191,15 @@ def needs_shortlived_replacement(
         return False
     if (meta["not_after"] - meta["not_before"]) <= SHORTLIVED_THRESHOLD:
         return False
-    if not required:
-        if fallback_marker_path and os.path.isfile(fallback_marker_path):
-            with contextlib.suppress(OSError):
-                with open(fallback_marker_path, encoding="utf-8") as fh:
-                    if fh.read().strip() == meta["serial"]:
-                        return False
-        if directory_supports_profile(server_url, "shortlived") is False:
-            return False
+    if fallback_marker_path and os.path.isfile(fallback_marker_path):
+        expected = f"{'required' if required else 'preferred'}:{meta['serial']}"
+        with contextlib.suppress(OSError):
+            with open(fallback_marker_path, encoding="utf-8") as fh:
+                recorded = fh.read().strip()
+                if recorded == expected or (not required and recorded == meta["serial"]):
+                    return False
+    if not required and directory_supports_profile(server_url, "shortlived") is False:
+        return False
     return True
 
 
@@ -209,10 +210,19 @@ def update_fallback_marker(
     fallback_marker_path: str,
 ) -> None:
     """Record or clear the fallback marker to prevent infinite replacement loops."""
-    if profile == "shortlived" and not required:
+    if profile == "shortlived":
         meta = cert_metadata(cert_path)
         if meta is not None and (meta["not_after"] - meta["not_before"]) > SHORTLIVED_THRESHOLD:
-            _atomic_write_text(fallback_marker_path, meta["serial"] + "\n")
+            mode = "required" if required else "preferred"
+            _atomic_write_text(fallback_marker_path, f"{mode}:{meta['serial']}\n")
+            if required:
+                print(
+                    f"Warning: ACME_PROFILE=shortlived requested a short-lived certificate "
+                    f"but CA issued a {meta['lifetime_hours']:.1f}h certificate "
+                    f"(serial {meta['serial']}); recording serial to avoid repeated re-issuance",
+                    file=sys.stderr,
+                    flush=True,
+                )
             return
     with contextlib.suppress(OSError):
         os.unlink(fallback_marker_path)

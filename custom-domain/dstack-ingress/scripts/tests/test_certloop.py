@@ -413,6 +413,28 @@ class CertLoopTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, f"profile={profile!r} stderr={res.stderr}")
             self.assertIn(f"RENEW_INTERVAL={expected}", res.stdout)
 
+    def test_dns01_lib_only_skips_top_level_warnings(self):
+        scripts_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        with open(os.path.join(scripts_dir, "dns01.sh"), encoding="utf-8") as fh:
+            src = fh.read().replace("/scripts/", f"{scripts_dir}/")
+        patched = os.path.join(self.root, "dns01.sh")
+        with open(patched, "w", encoding="utf-8") as fh:
+            fh.write(src)
+
+        env = os.environ.copy()
+        env["DSTACK_LIB_ONLY"] = "true"
+        env["DELEGATION_ZONE"] = "auth.example.com"
+        env["SET_CAA"] = "false"
+        res = subprocess.run(
+            ["bash", "-c", f'source {shlex.quote(patched)}; printf "SET_CAA=%s\\n" "$SET_CAA"'],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("SET_CAA=false", res.stdout)
+        self.assertNotIn("Warning: SET_CAA=false with DELEGATION_ZONE", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

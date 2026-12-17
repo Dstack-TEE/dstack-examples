@@ -562,6 +562,24 @@ class ProfileSupportTest(EnvTestCase):
         mgr.run_action("a.example.com", "", "auto")
         self.assertEqual(calls, ["renew"])
 
+        # Switching from preferred:shortlived to strict shortlived still attempts once.
+        calls.clear()
+        os.environ["ACME_PROFILE"] = "shortlived"
+        mgr.run_action("a.example.com", "", "auto")
+        self.assertEqual(calls, [("obtain", True)])
+
+        # Strict fallback guard: once strict mode records the >10d serial, warn and do not loop-replace.
+        import io
+        from contextlib import redirect_stderr
+
+        calls.clear()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            certman.update_fallback_marker(fullchain, "shortlived", True, mgr._fallback_marker_path("a.example.com"))
+        self.assertIn("Warning: ACME_PROFILE=shortlived", err.getvalue())
+        mgr.run_action("a.example.com", "", "auto")
+        self.assertEqual(calls, ["renew"])
+
 
 class ErrorClassificationTest(EnvTestCase):
     def test_classifies_rate_limit_with_retry_after(self):

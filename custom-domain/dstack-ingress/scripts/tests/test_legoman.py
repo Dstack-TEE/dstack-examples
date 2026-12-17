@@ -121,6 +121,20 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertEqual(rc, legoman.EXIT_UNCHANGED)
         self.assertNotIn("--renew-force", cmds[0])
 
+    def test_strict_shortlived_guards_against_reissuance_loop(self):
+        crt, key = legoman.cert_paths("app.example.com")
+        _write_cert(crt, key, "app.example.com", days=90)
+        os.environ["ACME_PROFILE"] = "shortlived"
+        acme_common.update_fallback_marker(
+            crt, "shortlived", True, legoman._fallback_marker_path("app.example.com")
+        )
+
+        cmds = []
+        with unittest.mock.patch("legoman._run", side_effect=lambda cmd, **kw: cmds.append(cmd) or (0, "")):
+            rc = legoman.run_cert("app.example.com", "")
+        self.assertEqual(rc, legoman.EXIT_UNCHANGED)
+        self.assertNotIn("--renew-force", cmds[0])
+
     def test_error_classification_and_state_recording(self):
         os.environ["ACME_PROFILE"] = "shortlived"
         err_msg = "acme: error: 429 :: urn:ietf:params:acme:error:rateLimited :: too many certificates; retry after 2099-01-01 00:00:00 UTC"
