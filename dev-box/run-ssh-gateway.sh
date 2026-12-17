@@ -23,6 +23,39 @@ mkdir -p "$run_dir"
 exec 9>/etc/ssh/host-keys/.gateway.lock
 flock -n 9 || fail 'another SSH gateway supervisor holds the runtime lock'
 
+# Use exactly the same selectors for setup and teardown. A previous container
+# may have been killed before its EXIT trap ran. Recover only tagged state.
+rule=(priority "$rule_priority" protocol "$owner_proto" iif lo from 127.0.0.1/32
+      ipproto tcp sport "$sshd_port" lookup "$route_table")
+route=(local default dev lo table "$route_table" proto "$owner_proto")
+filter=(-p tcp --dport 22 '!' -i 'dstack-wg+' -m comment --comment dstack-ssh-ppv2 -j DROP)
+remove_network() {
+  ip -4 rule del "${rule[@]}" 2>/dev/null || true
+  ip -4 route del "${route[@]}" 2>/dev/null || true
+  while iptables -w 5 -C INPUT "${filter[@]}" 2>/dev/null; do
+    iptables -w 5 -D INPUT "${filter[@]}" || return 1
+  done
+}
+mmproxy_pid=''
+sshd_pid=''
+# shellcheck disable=SC2329  # Invoked by the EXIT trap.
+cleanup() {
+  trap - EXIT
+  trap '' HUP INT TERM
+  for pid in "$sshd_pid" "$mmproxy_pid"; do
+    [[ -n $pid ]] || continue
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  remove_network || echo 'ssh gateway: failed to remove firewall rule' >&2
+  rm -f "$allow_file"
+}
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap cleanup EXIT
+remove_network
+
 # Parse peer addresses from active dstack WireGuard state. Only exact IPv4 /32
 # peer AllowedIPs are trusted; no private CIDR or environment override.
 : > "$allow_file"
@@ -39,42 +72,15 @@ done
 sort -u "$allow_file" -o "$allow_file"
 chmod 600 "$allow_file"
 
-mmproxy_pid=''
-sshd_pid=''
-cleaning=0
-owned_firewall=0
-# shellcheck disable=SC2329  # Invoked by the EXIT trap.
-cleanup() {
-  if (( cleaning )); then return 0; fi
-  cleaning=1
-  trap - EXIT HUP INT TERM
-  [[ -z $sshd_pid ]] || { kill "$sshd_pid" 2>/dev/null || true; wait "$sshd_pid" 2>/dev/null || true; }
-  [[ -z $mmproxy_pid ]] || { kill "$mmproxy_pid" 2>/dev/null || true; wait "$mmproxy_pid" 2>/dev/null || true; }
-  ip -4 rule del priority "$rule_priority" protocol "$owner_proto" iif lo from 127.0.0.1/32 ipproto tcp sport "$sshd_port" lookup "$route_table" 2>/dev/null || true
-  ip -4 route del local default dev lo table "$route_table" proto "$owner_proto" 2>/dev/null || true
-  if (( owned_firewall )); then
-    iptables -D INPUT -p tcp --dport 22 '!' -i 'dstack-wg+' -m comment --comment dstack-ssh-ppv2 -j DROP 2>/dev/null || true
-  fi
-  rm -f "$allow_file"
-}
-# Supervision and cleanup are installed before routing/firewall mutations.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap cleanup EXIT
-
-# Recover only our exact stale state after SIGKILL, then refuse any foreign
-# rule at the reserved priority or route in the private table.
-ip -4 rule del priority "$rule_priority" protocol "$owner_proto" iif lo from 127.0.0.1/32 ipproto tcp sport "$sshd_port" lookup "$route_table" 2>/dev/null || true
-ip -4 route del local default dev lo table "$route_table" proto "$owner_proto" 2>/dev/null || true
+# A foreign lookup of our table would redirect unrelated traffic.
 rules=$(ip -4 -j rule show)
 jq -e --argjson p "$rule_priority" --arg t "$route_table" \
   'all(.[]; .priority != $p and (.table | tostring) != $t)' <<<"$rules" >/dev/null ||
   fail "conflicting IPv4 policy rule for priority or table $rule_priority"
 ip -4 -N -j route show table all | jq -e --arg t "$route_table" \
   'all(.[]; (.table | tostring) != $t)' >/dev/null || fail "conflicting routes in IPv4 policy table $route_table"
-ip -4 route add local default dev lo table "$route_table" proto "$owner_proto"
-ip -4 rule add priority "$rule_priority" protocol "$owner_proto" iif lo from 127.0.0.1/32 ipproto tcp sport "$sshd_port" lookup "$route_table"
+ip -4 route add "${route[@]}"
+ip -4 rule add "${rule[@]}"
 
 # The packaged proxy has no "disable IPv6" flag. TCP cannot connect to a
 # multicast destination, and port zero cannot select a local service. Reject
@@ -82,13 +88,8 @@ ip -4 rule add priority "$rule_priority" protocol "$owner_proto" iif lo from 127
 readonly reject_v6='[ff02::1]:0'
 echo "ssh gateway: IPv6 client addresses unsupported; rejecting IPv6 PROXY sources via $reject_v6" >&2
 
-# Reject plain/non-WireGuard TCP SSH before it can reach go-mmproxy. The unique
-# comment lets stale cleanup touch only this helper's exact firewall rule.
-while iptables -C INPUT -p tcp --dport 22 '!' -i 'dstack-wg+' -m comment --comment dstack-ssh-ppv2 -j DROP 2>/dev/null; do
-  iptables -D INPUT -p tcp --dport 22 '!' -i 'dstack-wg+' -m comment --comment dstack-ssh-ppv2 -j DROP
-done
-iptables -I INPUT 1 -p tcp --dport 22 '!' -i 'dstack-wg+' -m comment --comment dstack-ssh-ppv2 -j DROP
-owned_firewall=1
+# Enforce WireGuard ingress in addition to checking the sender IP.
+iptables -w 5 -I INPUT 1 "${filter[@]}"
 
 "$bin" -l "$listen" -4 "$sshd_target" -6 "$reject_v6" -p tcp -v 1 -allowed-subnets "$allow_file" &
 mmproxy_pid=$!
@@ -97,8 +98,10 @@ mmproxy_pid=$!
   -o AuthorizedPrincipalsFile="$principals_file" \
   -o AuthorizedKeysFile=none &
 sshd_pid=$!
-set +e
-wait -n "$mmproxy_pid" "$sshd_pid"
-status=$?
-set -e
+# Even a zero exit (e.g. go-mmproxy 2.2.1 failing to bind) is unexpected.
+status=0
+wait -n -p exited "$mmproxy_pid" "$sshd_pid" || status=$?
+if [[ ${exited:-} == "$mmproxy_pid" ]]; then mmproxy_pid=''; else sshd_pid=''; fi
+echo "ssh gateway: listener exited unexpectedly (status $status)" >&2
+if (( status == 0 )); then exit 1; fi
 exit "$status"
