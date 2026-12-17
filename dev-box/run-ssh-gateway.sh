@@ -73,7 +73,7 @@ sort -u "$allow_file" -o "$allow_file"
 chmod 600 "$allow_file"
 
 # A foreign lookup of our table would redirect unrelated traffic.
-rules=$(ip -4 -j rule show)
+rules=$(ip -4 -N -j rule show)
 jq -e --argjson p "$rule_priority" --arg t "$route_table" \
   'all(.[]; .priority != $p and (.table | tostring) != $t)' <<<"$rules" >/dev/null ||
   fail "conflicting IPv4 policy rule for priority or table $rule_priority"
