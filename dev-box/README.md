@@ -12,7 +12,7 @@ This is a certificate-only major version. `SSH_USER_CA_KEYS` must be set to one 
 ```yaml
 services:
   dev-box:
-    image: ghcr.io/dstack-tee/dstack-dev-box:sha-76c33ee@sha256:f30c747c15cc78ed0e2de9d3e510233670b9b25d8f9c1a9c581c81fb9b1e3d81
+    image: ghcr.io/dstack-tee/dstack-dev-box:sha-3dfef0b@sha256:2d181a490847be88f21fd83f7d6eea50236a3b2e572a00244ab5fa9a63da5d67
     restart: unless-stopped
     privileged: true
     pid: host
