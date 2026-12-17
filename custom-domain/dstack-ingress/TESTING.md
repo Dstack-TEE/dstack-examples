@@ -149,12 +149,17 @@ openssl s_client -connect <domain>:443 -servername <domain> </dev/null 2>/dev/nu
   | openssl x509 -noout -serial -dates
 ```
 
-Shorten `RENEW_INTERVAL` (default 43200s) if you want the loop to come round
+Shorten `RENEW_INTERVAL` (default 43200s, or 21600s for `ACME_PROFILE=shortlived`) if you want the loop to come round
 again without restarting — but note that `RENEW_DAYS_BEFORE=365` makes the
 certificate *permanently* due, so every pass renews. Combined with a short
 interval that is a loop issuing certificates as fast as the CA will allow. Set
 one or the other, unset it once you have seen the branch you came for, and never
 carry it into production.
+
+### Short-lived profile (`ACME_PROFILE=shortlived`)
+
+1. Start against Let's Encrypt staging (`ACME_STAGING=true`) with `ACME_PROFILE=shortlived` and verify `cert_ready` logs `lifetime_h=160` (and `openssl x509 -noout -dates` shows ~6 days).
+2. To test the 90-day -> 6-day upgrade path: issue a certificate with `ACME_PROFILE` unset (~90 days), then restart the same volume with `ACME_PROFILE=shortlived` and verify the container immediately re-issues a ~6-day certificate on the first pass.
 
 Do not assert on the ACME client's log wording. lego 4.x wrote `no renewal` and
 5.x writes `Skip renewal`; certbot's phrasing has moved too. The container uses
@@ -356,7 +361,9 @@ this before suspecting the proxy.
 ```bash
 python3 scripts/tests/test_dnsguide.py     # DNS/CAA parsing and record building
 python3 scripts/tests/test_route53.py      # Route53 record names and changes
-python3 scripts/tests/test_certman.py      # certbot commands, lineages, renewal window
+python3 scripts/tests/test_certman.py      # certbot commands, profiles, lineages, renewal window
+python3 scripts/tests/test_legoman.py      # lego profiles, immediate replacement, error classification
+python3 scripts/tests/test_certloop.py     # per-domain backoff, schedule persistence, structured logs
 python3 scripts/tests/test_deterministic_key.py
 bash    scripts/tests/test_sanitizers.sh   # env var validation
 ```

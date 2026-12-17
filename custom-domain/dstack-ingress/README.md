@@ -12,7 +12,7 @@ dstack-ingress is a HAProxy-based L4 (TCP) proxy that provides:
 - Wildcard domain support
 - SNI-based multi-domain routing
 - Certificate evidence generation for TEE attestation verification
-- Strong TLS configuration (TLS 1.2+, AES-GCM, ChaCha20-Poly1305)
+- Strong TLS configuration (TLS 1.2+, hybrid post-quantum key exchange `X25519MLKEM768` / `SecP256r1MLKEM768`, AES-256-GCM / ChaCha20-Poly1305)
 
 ## How It Works
 
@@ -20,7 +20,7 @@ dstack-ingress is a HAProxy-based L4 (TCP) proxy that provides:
 
 2. **TLS Termination**: HAProxy terminates TLS and forwards the decrypted TCP stream to your backend. No HTTP inspection — the proxy operates entirely at L4.
 
-3. **Certificate Renewal**: A background daemon checks for renewal every 12 hours. On renewal, HAProxy is gracefully reloaded with zero downtime. A failed pass is retried after 60s, backing off by 60s per attempt up to 30 minutes. A domain that fails does not stop the others from being served: in dns-01 mode a restart serves the certificates already on disk right away and checks them in the background, and the container exits at startup only if no domain has a certificate yet. In tls-alpn-01 mode it serves a placeholder certificate until issuance succeeds.
+3. **Certificate Renewal**: A background daemon checks for renewal every 12 hours (or every 6 hours by default when `ACME_PROFILE=shortlived`). On renewal, HAProxy is gracefully reloaded with zero downtime. Failed domains back off independently by error class (honoring CA `Retry-After` on rate limits, long backoff on configuration errors, exponential backoff on transient ACME/DNS failures) instead of retrying all domains every minute. A domain that fails does not stop the others from being served: in dns-01 mode a restart serves the certificates already on disk right away and checks them in the background, and the container exits at startup only if no domain has a certificate yet. In tls-alpn-01 mode it serves a placeholder certificate until issuance succeeds.
 
 4. **Evidence Generation**: Generates cryptographically linked attestation evidence (ACME account, certificates, TDX quote / dstack attestation) for TEE verification.
 
@@ -180,6 +180,7 @@ otherwise arbitrary — the gateway answers every name under its domain.
 | `ACME_EMAIL` | | ACME contact address, in either mode. `CERTBOT_EMAIL` is the historical name and still works. See [below](#the-acme-contact-address-is-optional-and-public) — it is optional, and published |
 | `ACME_STAGING` | `false` | Use Let's Encrypt staging, in either mode. `CERTBOT_STAGING` is the historical name and still works |
 | `ACME_DIRECTORY_URL` | | ACME directory of a test server such as Pebble, used instead of Let's Encrypt in either mode (CAA records always name `letsencrypt.org`, so other public CAs are not supported); takes precedence over `ACME_STAGING` |
+| `ACME_PROFILE` | | ACME certificate profile (e.g. `shortlived` for ~6-day certificates, `tlsserver` for 45-day, `classic`). Strict by default (fails if the CA does not support it); prefix with `preferred:` (e.g. `preferred:shortlived`) to allow fallback to the CA default |
 | `CHALLENGE_TYPE` | `dns-01` | `dns-01` (certbot + DNS credentials) or `tls-alpn-01` (lego, no DNS credentials) |
 | `DNS_PROVIDER` | detected | dns-01: `cloudflare`, `linode`, `namecheap` or `route53`. Detected from the provider's credential variable when unset; set it explicitly for `route53`, whose role setup depends on it |
 | `DNS_SETUP_MODE` | `wait` | How to handle operator-managed records: `wait`, `print` or `webhook` — see below. Applies to tls-alpn-01 and to dns-01 challenge delegation |
@@ -194,7 +195,7 @@ otherwise arbitrary — the gateway answers every name under its domain.
 | `TLS_TERMINATE_PORT` | `9444` | Loopback port the TLS frontend moves to in tls-alpn-01 mode |
 | `RENEW_DAYS_BEFORE` | client default | Days of remaining lifetime that trigger renewal. Applies to both modes: passed to lego as `--renew-days`, and written to certbot's `renew_before_expiry`. Unsetting it removes that setting again, so the client's own default applies |
 | `DETERMINISTIC_TLS_KEY` | `false` | Derive a stable TLS key from the dstack KMS so clients can pin it; needs `/var/run/dstack.sock`; see [Deterministic TLS keys](#deterministic-tls-keys-spki-pinning) |
-| `RENEW_INTERVAL` | `43200` | Seconds between successful certificate passes. A failed pass is retried after 60s, growing by 60s per attempt up to 30 minutes |
+| `RENEW_INTERVAL` | `43200` (`21600` for `shortlived`) | Seconds between successful certificate checks per domain. Failed domains back off independently by error class (`rate_limited`, `config_error`, `acme_transient`, `transient`) |
 | `DNS_SETTLE_SECONDS` | `30` | tls-alpn-01: wait after DNS verifies, so the gateway's own TXT cache expires |
 | `MAXCONN` | `4096` | HAProxy max connections |
 | `TIMEOUT_CONNECT` | `10s` | Backend connect timeout |
@@ -384,6 +385,35 @@ attestation that matches the files only proves that *some* CVM published them. A
    Without the pin (`SET_CAA=false`, or tls-alpn-01 without the printed CAA record) anyone who can pass ACME
    validation for the domain — whoever controls its DNS or the route to it — can get a valid certificate, and
    the evidence cannot rule that out.
+
+## Short-lived Certificates (`ACME_PROFILE=shortlived`)
+
+Set `ACME_PROFILE=shortlived` to request Let's Encrypt's 6-day (160-hour) short-lived certificates:
+
+- **Default strictness**: `ACME_PROFILE=<name>` is fail-closed (`--required-profile` on certbot, `--profile` on lego) so a deployment never silently falls back to 90-day certificates. Use `ACME_PROFILE=preferred:shortlived` if you want fallback when testing against a CA without profile support.
+- **Automatic upgrade from 90-day certificates**: When `ACME_PROFILE=shortlived` is enabled against an existing volume holding a certificate with lifetime > 10 days, the container immediately re-issues it on the next pass rather than waiting ~60 days.
+- **Defaults & guards**: Unset `RENEW_INTERVAL` defaults to `21600` (6 hours) instead of 12 hours. Setting `RENEW_DAYS_BEFORE >= 5` with `shortlived` is rejected at startup so renewals do not loop on every pass.
+- **Rate limits & multi-replica warning**: Let's Encrypt enforces a limit of **5 certificates per exact set of identifiers per 7 days**. A single instance renews every ~3.3 days (~2.1/week), which fits comfortably; however, `certbot` (`dns-01`) does not yet send ARI `replaces` to exempt renewals. Running multiple independent replicas sharing the same domain without a shared `cert-data` volume, or redeploying frequently without persisting `/etc/letsencrypt`, can hit that 5/7d limit.
+- **Client compatibility**: `shortlived` (and `tlsserver`) certificates omit the deprecated Subject Common Name (CN) and omit CRL/OCSP revocation URLs; modern TLS clients validate against SANs and accept short-lived certificates without revocation pointers.
+
+## Structured Logs, Backoff & Healthcheck
+
+Every certificate lifecycle transition emits a single-line structured log event (with DNS/webhook secrets redacted) suitable for log-based alerting:
+
+- `[dstack-ingress] event=cert_ready domain=... profile=... lifetime_h=... expires_at=... expires_in_h=...`
+- `[dstack-ingress] event=cert_error domain=... class=... attempt=... retry_in_s=... cert_expires_in_h=... reason="..."`
+- `[dstack-ingress] event=cert_recovered domain=... previous_class=... attempts=... cert_expires_in_h=...`
+- `[dstack-ingress] event=cert_expiry_warning level=CRITICAL domain=... cert_expires_in_h=...` (when renewal fails and the served certificate has `< 36h` remaining for `< 10d` certs, or `< 168h` for longer certs)
+
+If you opt into dstack 0.6 `requirements.health_check`, add a Compose `healthcheck` to the `dstack-ingress` service (checking the HAProxy process rather than individual renewal errors so transient ACME issues do not pull a still-valid instance out of rotation):
+
+```yaml
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 \"$(cat /var/run/haproxy/haproxy.pid)\" 2>/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+```
 
 ## Building
 
