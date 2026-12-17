@@ -1,88 +1,133 @@
-#!/bin/sh
-# SSH access is certificate-only. The CA public key(s) must be written
-# literally in app-compose so they are covered by the compose hash.
-set -eu
+#!/bin/bash
+# Runtime for PROXY protocol SSH. The build pins go-mmproxy 2.2.1-2+b3;
+# dstack gateway peer addresses are derived from live WireGuard AllowedIPs.
+set -Eeuo pipefail
 
-ssh_config_dir=/etc/ssh
-host_keys_dir=/etc/ssh/host-keys
-run_dir=/run/sshd
-dstack_socket=/var/run/dstack.sock
+readonly listen='0.0.0.0:22'
+readonly sshd_target='127.0.0.1:2222'
+readonly sshd_port=2222
+readonly rule_priority=10222
+readonly route_table=10222
+readonly owner_proto=242
+readonly run_dir=/run/ssh-gateway
+readonly allow_file=$run_dir/gateway-peers.txt
+readonly bin=/usr/bin/go-mmproxy
 
-if [ -z "${SSH_USER_CA_KEYS:-}" ] || ! printf '%s' "$SSH_USER_CA_KEYS" | grep -q '[^[:space:]]'; then
-  echo "SSH_USER_CA_KEYS must contain at least one SSH CA public key" >&2
-  exit 1
-fi
+readonly ca_file=/etc/ssh/user_ca_keys
+readonly principals_file=/etc/ssh/auth_principals
+fail() { echo "ssh gateway: $*" >&2; exit 1; }
+for cmd in ip wg jq flock iptables; do command -v "$cmd" >/dev/null || fail "$cmd is required"; done
+[[ -x $bin ]] || fail "missing pinned go-mmproxy at $bin"
+mkdir -p "$run_dir" /etc/ssh/host-keys
+exec 9>/etc/ssh/host-keys/.gateway.lock
+flock -n 9 || fail 'another SSH gateway supervisor holds the runtime lock'
 
-# Capture the complete response first. A failed curl may still have emitted a
-# partial body; never parse or trust that output. Validate both IDs together
-# from exactly one JSON object returned by this single /Info request.
-# A shell variable would silently discard NULs from malformed JSON.
-info_response=$(mktemp)
-trap 'rm -f "$info_response"' EXIT
-curl -sf --retry 30 --retry-all-errors --retry-delay 1 \
-  --unix-socket "$dstack_socket" http://localhost/Info >"$info_response" || {
-  echo "cannot read app_id and instance_id from $dstack_socket" >&2
-  exit 1
+# Use exactly the same selectors for setup and teardown. A previous container
+# may have been killed before its EXIT trap ran. Recover only tagged state.
+rule=(priority "$rule_priority" protocol "$owner_proto" iif lo from 127.0.0.1/32
+      ipproto tcp sport "$sshd_port" lookup "$route_table")
+route=(local default dev lo table "$route_table" proto "$owner_proto")
+filter=(-p tcp --dport 22 '!' -i 'dstack-wg+' -m comment --comment dstack-ssh-ppv2 -j DROP)
+# Missing entries are normal on a clean boot. Do not silently ignore
+# permission, netlink or xtables errors when reconciling the host namespace.
+delete_ip() {
+  local message
+  if message=$(LC_ALL=C ip -4 "$@" 2>&1); then return 0; fi
+  case "$message" in
+    *'No such file or directory'*|*'No such process'*|*'FIB table does not exist'*) return 0 ;;
+  esac
+  echo "ssh gateway: ip $* failed: $message" >&2
+  return 1
 }
-# jq 1.7.1 can ignore a raw NUL and a JSON suffix after it. Reject NULs
-# byte-for-byte before parsing so the single-object check covers the full body.
-# Both tr and cmp only read the response.
-# shellcheck disable=SC2094
-if ! LC_ALL=C tr -d '\000' < "$info_response" | cmp -s - "$info_response"; then
-  echo "could not validate IDs in /Info response from $dstack_socket" >&2
-  exit 1
-fi
-
-principals=$(
-  jq -ers '
-      def id($name):
-        .[$name] |
-        if type == "string" and length == 40 and test("^[0-9a-f]{40}$")
-        then . else error("missing or invalid " + $name + " (expected 40 lowercase hex characters)") end;
-      if length != 1 or (.[0] | type) != "object"
-      then error("expected one /Info JSON object")
-      else
-        .[0] | id("app_id"),
-        (if has("instance_id") and .instance_id != "" then id("instance_id") else empty end)
-      end' "$info_response"
-) || {
-  echo "could not validate IDs in /Info response from $dstack_socket" >&2
-  exit 1
+remove_network() {
+  local rc=0 check
+  delete_ip rule del "${rule[@]}" || rc=1
+  delete_ip route del "${route[@]}" || rc=1
+  while :; do
+    if iptables -w 5 -C INPUT "${filter[@]}" 2>/dev/null; then
+      iptables -w 5 -D INPUT "${filter[@]}" || return 1
+    else
+      check=$?
+      if (( check != 1 )); then
+        echo "ssh gateway: firewall check failed (status $check)" >&2
+        return 1
+      fi
+      break
+    fi
+  done
+  return "$rc"
 }
+reconcile() {
+  remove_network || remove_network || fail 'could not clean up gateway network state'
+}
+mmproxy_pid=''
+sshd_pid=''
+# shellcheck disable=SC2329  # Invoked by the EXIT trap.
+cleanup() {
+  trap - EXIT
+  trap '' HUP INT TERM
+  for pid in "$sshd_pid" "$mmproxy_pid"; do
+    [[ -n $pid ]] || continue
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  rm -f "$allow_file"
+  reconcile
+}
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap cleanup EXIT
+# A failed CA or guest-agent check must not leave a previous run's rules.
+reconcile
+/usr/local/sbin/prepare-ssh
 
-rm -f "$info_response"
-trap - EXIT
+# Parse peer addresses from active dstack WireGuard state. Only exact IPv4 /32
+# peer AllowedIPs are trusted; no private CIDR or environment override.
+: > "$allow_file"
+interfaces=$(wg show interfaces)
+[[ -n $interfaces ]] || fail 'no active WireGuard interfaces; gateway peers are not trusted'
+for iface in $interfaces; do
+  [[ $iface =~ ^dstack-wg[0-9]+$ ]] || continue
+  wg show "$iface" allowed-ips | awk '
+    NF != 2 || $2 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/32$/ { exit 12 }
+    { print $2 }
+  ' >> "$allow_file" || fail "invalid/non-host gateway AllowedIPs on $iface"
+done
+[[ -s $allow_file ]] || fail 'no dstack gateway peer IPv4 /32 AllowedIPs found'
+sort -u "$allow_file" -o "$allow_file"
+chmod 600 "$allow_file"
 
-ca_file=$ssh_config_dir/user_ca_keys
-ca_count=0
-# Fingerprinting a whole line can treat a malformed first field as options.
-# Only validate the declared key type and its immediately following blob.
-while read -r key_type blob _; do
-  [ -n "$key_type" ] || continue
-  if [ "$key_type" != ssh-ed25519 ] ||
-     ! printf '%s %s\n' "$key_type" "$blob" | ssh-keygen -l -f - >/dev/null 2>&1; then
-    echo "SSH_USER_CA_KEYS entries must be usable ed25519 public keys" >&2
-    exit 1
-  fi
-  ca_count=$((ca_count + 1))
-done <<EOF
-$SSH_USER_CA_KEYS
-EOF
-if [ "$ca_count" -eq 0 ]; then
-  echo "SSH_USER_CA_KEYS must contain at least one SSH CA public key" >&2
-  exit 1
-fi
+# A foreign lookup of our table would redirect unrelated traffic.
+rules=$(ip -4 -N -j rule show)
+jq -e --argjson p "$rule_priority" --arg t "$route_table" \
+  'all(.[]; .priority != $p and (.table | tostring) != $t)' <<<"$rules" >/dev/null ||
+  fail "conflicting IPv4 policy rule for priority or table $rule_priority"
+ip -4 -N -j route show table all | jq -e --arg t "$route_table" \
+  'all(.[]; (.table | tostring) != $t)' >/dev/null || fail "conflicting routes in IPv4 policy table $route_table"
+ip -4 route add "${route[@]}"
+ip -4 rule add "${rule[@]}"
 
-printf '%s\n' "$SSH_USER_CA_KEYS" > "$ca_file"
-printf '%s\n' "$principals" > "$ssh_config_dir/auth_principals"
-instance_principal=$(printf '%s\n' "$principals" | sed -n '2p')
-if [ -z "$instance_principal" ]; then
-  echo 'no instance ID; accepting app-scoped certificates only' >&2
-else
-  echo "SSH: accepting app and instance certificates from $ca_count CA key(s)" >&2
-fi
+# The packaged proxy has no "disable IPv6" flag. TCP cannot connect to a
+# multicast destination, and port zero cannot select a local service. Reject
+# IPv6 immediately rather than using the proxy's default [::1]:443 backend.
+readonly reject_v6='[ff02::1]:0'
+echo "ssh gateway: IPv6 client addresses unsupported; rejecting IPv6 PROXY sources via $reject_v6" >&2
 
-key=$host_keys_dir/ssh_host_ed25519_key
-[ -f "$key" ] || ssh-keygen -q -t ed25519 -N '' -f "$key"
-install -d -m 755 "$run_dir"
-exec /usr/local/sbin/run-ssh-gateway.sh "$ca_file" "$ssh_config_dir/auth_principals"
+# Enforce WireGuard ingress in addition to checking the sender IP.
+iptables -w 5 -I INPUT 1 "${filter[@]}"
+
+"$bin" -l "$listen" -4 "$sshd_target" -6 "$reject_v6" -p tcp -v 1 -allowed-subnets "$allow_file" &
+mmproxy_pid=$!
+/usr/sbin/sshd -D -e \
+  -o TrustedUserCAKeys="$ca_file" \
+  -o AuthorizedPrincipalsFile="$principals_file" \
+  -o AuthorizedKeysFile=none &
+sshd_pid=$!
+# Even a zero exit (e.g. go-mmproxy 2.2.1 failing to bind) is unexpected.
+status=0
+wait -n -p exited "$mmproxy_pid" "$sshd_pid" || status=$?
+if [[ ${exited:-} == "$mmproxy_pid" ]]; then mmproxy_pid=''; else sshd_pid=''; fi
+echo "ssh gateway: listener exited unexpectedly (status $status)" >&2
+if (( status == 0 )); then exit 1; fi
+exit "$status"

@@ -27,14 +27,14 @@ box() { docker exec -i "$guest" "$@"; }
 gw() { docker exec -i "$gateway" "$@"; }
 
 # Model a previous container killed before cleanup and a restart before the
-# WireGuard device is available. Even this failed start must reconcile state.
+# CA is configured. Even this failed start must reconcile state.
 box bash -ec '
   mkdir -p /etc/ssh/host-keys
   ip -4 route add local default dev lo table 10222 proto 242
   ip -4 rule add priority 10222 protocol 242 iif lo from 127.0.0.1/32 ipproto tcp sport 2222 lookup 10222
   iptables -I INPUT -p tcp --dport 22 ! -i dstack-wg+ -m comment --comment dstack-ssh-ppv2 -j DROP
-  if /usr/local/sbin/run-ssh-gateway.sh /dev/null /dev/null 2>/tmp/no-peer.log; then exit 1; fi
-  grep -F "no active WireGuard interfaces" /tmp/no-peer.log
+  if /usr/local/bin/entrypoint 2>/tmp/no-ca.log; then exit 1; fi
+  grep -F "SSH_USER_CA_KEYS must contain" /tmp/no-ca.log
   if ip -4 rule show | grep "^10222:"; then exit 1; fi
   if ip -4 route show table all | grep "table 10222"; then exit 1; fi
   if iptables -S INPUT | grep dstack-ssh-ppv2; then exit 1; fi'
@@ -177,7 +177,7 @@ if box ip -4 rule show | grep '^10222:'; then exit 1; fi
 box mv /tmp/sshd.log /tmp/first.log
 # An unrelated routing policy must not be changed or adopted on restart.
 box ip -4 rule add priority 10222 from 198.51.100.1/32 lookup main
-if box /usr/local/sbin/run-ssh-gateway.sh /dev/null /dev/null 2>"$work/conflict"; then exit 1; fi
+if box env SSH_USER_CA_KEYS="$ca" /usr/local/bin/entrypoint 2>"$work/conflict"; then exit 1; fi
 grep -F 'conflicting IPv4 policy rule' "$work/conflict"
 box ip -4 rule show | grep -F 'from 198.51.100.1 lookup main'
 box ip -4 rule del priority 10222 from 198.51.100.1/32 lookup main

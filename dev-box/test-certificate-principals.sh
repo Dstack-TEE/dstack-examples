@@ -49,6 +49,11 @@ with socketserver.UnixStreamServer('/var/run/dstack.sock', Guest) as server:
     server.serve_forever()
 PY
 agent_pid=$!
+SSH_USER_CA_KEYS=$(cat ca.pub next-ca.pub)
+export SSH_USER_CA_KEYS
+if /usr/local/bin/entrypoint 2>no-peer.log; then exit 1; fi
+grep -F 'no active WireGuard interfaces' no-peer.log
+
 # Supply a disposable WireGuard peer. These authorization tests connect to
 # the loopback backend; test-gateway.sh separately tests the full tunnel.
 ip link add dstack-wg0 type wireguard
@@ -57,8 +62,6 @@ ip link set dstack-wg0 up
 # Repeated negative cases share one loopback address. Disable rate penalties
 # in this disposable test container only, not in the published configuration.
 printf '\nPerSourcePenalties no\n' >> /etc/ssh/sshd_config
-SSH_USER_CA_KEYS=$(cat ca.pub next-ca.pub)
-export SSH_USER_CA_KEYS
 /usr/local/bin/entrypoint >sshd.log 2>&1 &
 server_pid=$!
 
