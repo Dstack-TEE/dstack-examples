@@ -9,7 +9,7 @@
 # port 22 in port_policy. See README.md for the policy and gateway setup.
 services:
   dev-box:
-    image: ghcr.io/dstack-tee/dstack-dev-box:sha-767933d@sha256:7044680877715b56b4d77ee2d2b0c9b10402add340b23c489ece64cfd43ffcc5
+    image: ghcr.io/dstack-tee/dstack-dev-box:sha-76c33ee@sha256:f30c747c15cc78ed0e2de9d3e510233670b9b25d8f9c1a9c581c81fb9b1e3d81
     restart: unless-stopped
     privileged: true
     pid: host
