@@ -3,11 +3,11 @@
 dstack v0.6 no longer ships a dev OS image with SSH and debugging tools. Add this one container to your compose file to get them back: root SSH into the CVM, a full Debian toolset, the host filesystem, the host Docker daemon, and a shell in the host OS itself.
 
 > [!WARNING]
-> This gives anyone holding an authorized key full root on the CVM: every container, the decrypted disk, and every secret in memory. It breaks the confidentiality guarantee your users rely on. The dev box is part of the attested `app-compose`, so verifiers can see it's there. Use it for development and debugging only.
+> This gives anyone with a valid certificate and its private key full root on the CVM: every container, the decrypted disk, and every secret in memory. It breaks the confidentiality guarantee your users rely on. The dev box is part of the attested `app-compose`, so verifiers can see it's there. Use it for development and debugging only.
 
 ## Usage
 
-Add the `dev-box` service from [`docker-compose.yaml`](./docker-compose.yaml) next to your workload:
+This is a certificate-only major version. `SSH_USER_CA_KEYS` must be set to one or more Ed25519 SSH CA public keys, one per line. Put the key(s) literally in the compose file so they are covered by the measured app-compose; do not use environment substitution or encrypted env. The placeholder below is intentionally invalid and startup rejects it; replace it before deployment.
 
 ```yaml
 services:
@@ -19,7 +19,7 @@ services:
     network_mode: host
     uts: host
     environment:
-      - SSH_AUTHORIZED_KEYS=${SSH_AUTHORIZED_KEYS}
+      - SSH_USER_CA_KEYS=ssh-ed25519 AAAA... my-platform-ca
     volumes:
       - /:/host:rslave
       - /var/run/docker.sock:/var/run/docker.sock
@@ -36,53 +36,25 @@ volumes:
   home:
 ```
 
-## SSH certificates
+An unset, empty, whitespace-only, malformed, or unusable CA setting makes the container exit. Missing guest-agent data, an invalid `/Info` response, or a missing/invalid ID also fails startup; there is no fallback authentication path. dstack encodes both `app_id` and `instance_id` as 20-byte identities, represented by 40 lowercase hexadecimal characters without a `0x` prefix. Startup writes both values from the same `/Info` reply to `AuthorizedPrincipalsFile`.
 
-Both key channels below are supplied by the host side and are not authenticated: the encrypted environment protects `SSH_AUTHORIZED_KEYS` from being read, not from being replaced, and `user_config` is plain host input. Anyone who controls the host can put their own key in either.
+sshd accepts only OpenSSH user certificates signed by a configured CA, valid at the time of login, whose principals include either this CVM's `instance_id` or its `app_id`. An instance ID scopes a certificate to one CVM; a sibling CVM of the same app has a different instance ID. The app ID principal deliberately authorizes the certificate across instances of that app. Prefer issuing instance-scoped certificates; use app-scoped certificates only when cross-instance access is intended.
 
-Certificate mode closes that gap. Set `SSH_USER_CA_KEYS` to the public keys of the CAs allowed to issue access, one per line, and write them literally in the compose file:
+The dev box does not consult raw public-key files or external key configuration. Password and keyboard-interactive authentication are disabled. The OpenSSH 10.6 default key exchange prefers `mlkem768x25519-sha256`. To migrate, replace the previous raw-key environment entry with the CA, mount the guest socket, and obtain a certificate before switching images. Rotating the CA changes the compose hash; list both keys during the overlap.
 
-```yaml
-    environment:
-      - SSH_USER_CA_KEYS=ssh-ed25519 AAAA... my-ca
-```
-
-The compose file is part of the measured `app-compose`, so the host cannot change the CA without changing the app's identity. Do not pass the CA through `${...}` substitution: that value comes from the environment, which is exactly what the host can replace.
-
-In this mode `sshd` accepts only a certificate that is signed by one of these CAs, lists the app ID as a principal, and is within its validity period. `SSH_AUTHORIZED_KEYS`, `user_config`, and any `authorized_keys` file are ignored. The dev box reads the app ID from the guest agent, so mount `/var/run/dstack.sock` as in the example.
-
-The CA holder decides who gets in. On Phala Cloud the CA can be the platform's, which then issues certificates to workspace members; set your own CA to take the platform out of that decision. Issue a short-lived certificate for a user key with:
+The CA holder decides who gets in. Issue a short-lived certificate for a user's public key, setting `INSTANCE_ID` to the target CVM’s instance ID:
 
 ```bash
-ssh-keygen -s ca_key -I alice -n <app-id> -V +1h ~/.ssh/id_ed25519.pub
+ssh-keygen -s ca_key -I alice -n "$INSTANCE_ID" -V +1h ~/.ssh/id_ed25519.pub
 ```
 
-This writes `~/.ssh/id_ed25519-cert.pub`, which `ssh` presents automatically alongside the key. Adding and removing users needs no change to the CVM. A certificate stays valid until it expires, so keep the validity short; an SSH session already open is not closed when its certificate expires.
-
-## SSH keys
-
-Without `SSH_USER_CA_KEYS`, two channels feed `/root/.ssh/authorized_keys`. They are merged and de-duplicated when the container starts, so a key in either channel gets you in, a key in both is listed once, and a key the platform manages never displaces the one you deployed with.
-
-| Channel | Source | Use it for |
-|---------|--------|------------|
-| `SSH_AUTHORIZED_KEYS` | Environment variable in the compose file | A key you paste at deploy time |
-| `user_config` | The `ssh_authorized_keys` field of the `user_config` Phala Cloud pushes into the guest; the host root is mounted at `/host`, so it reads `/host/dstack/user_config` | Workspace keys the platform keeps in sync |
-
-Both channels grant root. Setting `SSH_AUTHORIZED_KEYS` and changing this app's workspace SSH keys both hand over the CVM, and the dev box trusts every key the platform delivers through `user_config`; use certificate mode to take both channels out of the trust path. Which workspace members and roles may change an app's SSH keys is decided by Phala Cloud's key management, not by this example.
-
-Deploy with your public key or keys in `SSH_AUTHORIZED_KEYS`, in `authorized_keys` format with one key per line:
+To intentionally allow the user across all instances of one app, set `APP_ID` and use it instead:
 
 ```bash
-phala deploy -n my-app -c docker-compose.yaml \
-  --image dstack-0.6.1 \
-  -e SSH_AUTHORIZED_KEYS="$(cat ~/.ssh/id_ed25519.pub)"
+ssh-keygen -s ca_key -I alice -n "$APP_ID" -V +1h ~/.ssh/id_ed25519.pub
 ```
 
-On a plain dstack deployment, set `SSH_AUTHORIZED_KEYS` as an encrypted environment variable. If your keys live in the Phala Cloud workspace instead, drop the `environment:` entry from the service: the dev box still picks them up from `user_config`.
-
-`user_config` is optional and read defensively: a missing file, invalid JSON, a missing field, or an empty value all mean "this channel has no keys". The container exits with an error only when both channels turn up empty.
-
-Keys added to your Phala Cloud workspace reach the guest's `user_config` only at CVM boot, so a workspace key change works on the next start of the VM, not immediately.
+Both principals are lowercase hex without `0x`. This writes `~/.ssh/id_ed25519-cert.pub`, which `ssh` presents automatically alongside the key. A certificate stays valid until it expires; keep validity short. An SSH session already open is not closed when its certificate expires.
 
 ## Connect
 
@@ -124,6 +96,7 @@ The host rootfs is a read-only, dm-verity-protected image, so tools can't be ins
 | `pid: host`, `network_mode: host`, `uts: host` | The box sees the host's processes, network stack, and hostname. |
 | `/:/host:rslave` | The host filesystem, including mounts made after the box starts. |
 | `/var/run/docker.sock` | `docker` drives the host daemon. |
+| `/var/run/dstack.sock` | Guest-agent socket for the app and instance IDs. |
 | `/dev/pts:/dev/pts` | PTYs come from the host's devpts instance, so a terminal still works after `host-shell` switches to the host mount namespace. |
 
 [`host-shell`](./host-shell) runs `nsenter --target 1 --all --root`, joining every namespace of host PID 1 and its root directory. Its shell is the host's own `/bin/bash`, with no dev box tools.
