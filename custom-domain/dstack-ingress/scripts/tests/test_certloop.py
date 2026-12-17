@@ -340,12 +340,12 @@ class CertLoopTest(unittest.TestCase):
             path = os.path.join(bin_dir, tool)
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("#!/bin/sh\nexit 10\n")
-            os.chmod(path, 0o755)
+            os.chmod(path, 0o700)
 
         acme_stub = os.path.join(bin_dir, "acme_common.py")
         with open(acme_stub, "w", encoding="utf-8") as fh:
             fh.write(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(record_log)}\n')
-        os.chmod(acme_stub, 0o755)
+        os.chmod(acme_stub, 0o700)
 
         for script_name in ("dns01.sh", "tlsalpn.sh"):
             with open(os.path.join(scripts_dir, script_name), encoding="utf-8") as fh:
@@ -386,7 +386,7 @@ class CertLoopTest(unittest.TestCase):
         stub_next = os.path.join(self.root, "next.sh")
         with open(stub_next, "w", encoding="utf-8") as fh:
             fh.write('#!/bin/sh\necho "RENEW_INTERVAL=$RENEW_INTERVAL"\n')
-        os.chmod(stub_next, 0o755)
+        os.chmod(stub_next, 0o700)
 
         patched = os.path.join(self.root, "entrypoint.sh")
         with open(patched, "w", encoding="utf-8") as fh:
