@@ -1,14 +1,16 @@
 # Default Pre-launch script of Phala Cloud
 
-## Overview
+This directory contains version-specific pre-launch scripts:
 
-This pre-launch script for Phala Cloud handles:
+- [`prelaunch.sh`](prelaunch.sh) is frozen at **v0.0.23** for dstack 0.5.x. It retains the legacy root password and SSH-key handling required by existing 0.5.x CVMs.
+- [`prelaunch-0.6.sh`](prelaunch-0.6.sh) is **v1.0.0** for dstack 0.6.x. It handles private image pulls and app/domain environment variables, but does not configure SSH or root passwords.
+
+## What the 0.6.x script handles
 
 - Pull private images from Docker Hub
-- Pull private images from AWS ECR  
-- Remove unused images and containers from local disk
+- Pull private images from AWS ECR
 - Expose App ID via `DSTACK_APP_ID` environment variable
-- Install root SSH keys and the root password from encrypted environment variables
+- Resolve the gateway and app domains
 
 ## Private registry support
 
@@ -31,27 +33,16 @@ Set these encrypted environment variables:
 
 ## Dstack App Related
 
-The following three environment variables will be automatically added by the default pre-launch script from Phala Cloud:
+The following environment variables are made available by the default pre-launch script from Phala Cloud:
 
 - `DSTACK_APP_ID`: The unique identifier for the Dstack App.
 - `DSTACK_GATEWAY_DOMAIN`: The gateway domain for accessing the Dstack App.
 - `DSTACK_APP_DOMAIN`: The default domain of the Dstack App.
 
-NOTE: `DSTACK_APP_DOMAIN` equals to `${DSTACK_APP_ID}.${DSTACK_GATEWAY_DOMAIN}`, which acccessing port 80. It equals to `${DSTACK_APP_ID}-80.${DSTACK_GATEWAY_DOMAIN}`.
+NOTE: `DSTACK_APP_DOMAIN` equals to `${DSTACK_APP_ID}.${DSTACK_GATEWAY_DOMAIN}`, which accesses port 80. It equals to `${DSTACK_APP_ID}-80.${DSTACK_GATEWAY_DOMAIN}`.
 
-## SSH access
+## SSH and root credentials
 
-On images that ship `sshd`, which are the dstack 0.5.x dev images, the script sets up root access from these encrypted environment variables:
+The v1.0.0 script for dstack 0.6.x does not set root passwords or install SSH keys. In particular, it does not consume `user_config.ssh_authorized_keys`, `DSTACK_AUTHORIZED_KEYS`, `DSTACK_ROOT_PUBLIC_KEY`, or `DSTACK_ROOT_PASSWORD`. Configure SSH through the mechanism supported by the image you run; this script does not provide SSH access.
 
-- `DSTACK_AUTHORIZED_KEYS` / `DSTACK_ROOT_PUBLIC_KEY`: written to root's `authorized_keys`
-- `DSTACK_ROOT_PASSWORD`: root password
-
-The boot log prints the SHA256 fingerprint of every installed key. Compare these fingerprints with your own keys.
-
-**Encrypted env is not authenticated.** It is sealed to the app's public encryption key, so anyone can produce a valid ciphertext, including whoever runs the host. A host that relaunches your app with its own encrypted env can therefore set these variables and log in as root. Use them only with a development image, and only on a host you trust. Production images ship no `sshd`. To detect a replaced env, use the checks in dstack's [security best practices](https://github.com/Dstack-TEE/dstack/blob/next/docs/security/security-best-practices.md#authenticated-envs-and-user_config), such as `APP_LAUNCH_TOKEN` or KMS launch tickets.
-
-### `user_config.ssh_authorized_keys` is ignored on dstack 0.6.x (v1.0.0)
-
-The 0.5.x script (`prelaunch.sh`, frozen at v0.0.23) also appends `ssh_authorized_keys` from `/dstack/user_config` to root's `authorized_keys`. The host supplies `user_config`. That file is not measured, not authenticated, and not filtered by `allowed_envs`. Any host could therefore give itself root SSH on every image with `sshd`. The new 0.6.x script (`prelaunch-0.6.sh`) ignores that key and logs that it did so.
-
-Migration: to keep SSH access through the pre-launch script, put your public keys in the `DSTACK_AUTHORIZED_KEYS` encrypted environment variable. The risk described above applies. Changing the pre-launch script changes the compose hash, so for apps governed on chain the new hash must be whitelisted before the upgrade. `/home` is not persistent, so keys installed by an older version are gone after the first boot with v1.0.0.
+The frozen v0.0.23 script for dstack 0.5.x retains its legacy handling of SSH keys and root passwords. Those inputs are not authenticated: a host can replace `user_config` or encrypted environment values. Do not rely on these inputs when the host is not trusted. Changing the script changes the compose hash; apps governed on chain must whitelist the new compose hash before upgrading. Phala Cloud separately registers the official pre-launch script hash.
