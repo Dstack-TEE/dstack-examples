@@ -17,7 +17,9 @@ cleanup() {
 }
 trap cleanup EXIT
 node() {
-  docker run -dit --network "$network" --cap-add NET_ADMIN --entrypoint /bin/bash check
+  docker run -dit --network "$network" --cap-add NET_ADMIN \
+    --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.lo.disable_ipv6=0 \
+    --entrypoint /bin/bash check
 }
 guest=$(node)
 gateway=$(node)
@@ -44,6 +46,15 @@ for addr in 1 11 12; do gw ip addr add "192.0.2.$addr/32" dev lo; done
 # may be redirected to the transparent socket.
 box ip route add 192.0.2.0/24 dev eth0
 box ip -4 route show table main >"$work/before"
+# A separate workload shares the guest network namespace, just as it would
+# on a CVM. Serve only a disposable marker, not the container filesystem.
+box mkdir /tmp/application
+box bash -c 'echo healthy > /tmp/application/health'
+docker exec -d "$guest" python3 -m http.server 8080 --directory /tmp/application
+check_app() {
+  gw curl -fsS --retry 3 --retry-connrefused --max-time 4 http://10.88.0.2:8080/health | grep -Fx healthy
+}
+check_app
 
 cat >"$work/haproxy.cfg" <<'CFG'
 defaults
@@ -56,6 +67,7 @@ listen version-one
     server guest 10.88.0.2:22 send-proxy
 listen version-two
     bind 192.0.2.1:3122
+    bind [::1]:3126
     server guest 10.88.0.2:22 send-proxy-v2
 CFG
 proxy=$(docker create --network "container:$gateway" \
@@ -114,12 +126,25 @@ if gw ssh -v -F /dev/null -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyC
     -i /tmp/client -o CertificateFile=/tmp/valid.pub root@10.88.0.2 true </dev/null 2>"$work/plain"; then exit 1; fi
 grep -F 'Connection established' "$work/plain"
 if grep -F 'Remote protocol version' "$work/plain"; then exit 1; fi
+# The outer gateway transport is IPv4 even for an IPv6 client. Require
+# prompt rejection by the proxy, not a timeout or an unrelated service.
+if gw timeout 4 ssh -6 -v -p 3126 -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+    -i /tmp/client -o CertificateFile=/tmp/valid.pub root@::1 true </dev/null 2>"$work/v6"; then
+  exit 1
+else
+  [[ $? == 255 ]]
+fi
+grep -F 'Connection established' "$work/v6"
+if grep -F 'Remote protocol version' "$work/v6"; then exit 1; fi
+box grep -Fx 'ssh gateway: IPv6 client addresses unsupported; rejecting IPv6 PROXY sources via [ff02::1]:0' /tmp/sshd.log
+box grep -F '"msg":"failed to establish upstream connection"' /tmp/sshd.log | grep -F '"targetAddr":"[ff02::1]:0"'
 login 11 3121 /tmp/valid.pub
 box grep -F 'Accepted publickey for root from 192.0.2.11 ' /tmp/sshd.log
 login 12 3122 /tmp/valid.pub
 box grep -F 'Accepted publickey for root from 192.0.2.12 ' /tmp/sshd.log
 box ip -4 route show table main | diff -u "$work/before" -
 box ip route get 192.0.2.11 | grep -F 'dev eth0'
+check_app
 
 # Four intentional raw-key denials trigger the OpenSSH default penalty.
 # Check the actual server log rather than counting transport errors as denials.
@@ -137,7 +162,9 @@ box kill -TERM "$pid"
 box timeout 10 tail --pid="$pid" -f /dev/null
 if box ip -4 rule show | grep '^10222:'; then exit 1; fi
 box mv /tmp/sshd.log /tmp/first.log
+check_app
 start_box
+check_app
 login 12 3122 /tmp/valid.pub
 box ip -4 route show table main | diff -u "$work/before" -
 box cat /tmp/first.log
