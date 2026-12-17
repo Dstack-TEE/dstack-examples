@@ -172,8 +172,8 @@ process_domain() {
     # Register the ACME account first so the CAA record we print can already
     # pin accounturi. Without this the operator would have to add CAA in a
     # second pass, after the account exists.
-    if ! legoman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"}; then
-        rc=$?
+    legoman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"} || rc=$?
+    if [ "$rc" -ne 0 ]; then
         echo "Error: failed to register the ACME account" >&2
         acme_common.py record-error --domain "$domain" --code "$rc" --reason "failed to register ACME account" || true
         return "$rc"

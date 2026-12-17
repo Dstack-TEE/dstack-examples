@@ -194,8 +194,14 @@ class CertLoop:
         self.first_pass = bool(data.get("first_pass", True))
         self.reload_pending = bool(data.get("reload_pending", False))
         self.evidence_pending = bool(data.get("evidence_pending", True))
-        self.local_attempts = int(data.get("local_attempts", 0))
-        self.local_next_at = float(data.get("local_next_at", 0.0))
+        try:
+            self.local_attempts = int(data.get("local_attempts", 0))
+        except (TypeError, ValueError):
+            self.local_attempts = 0
+        try:
+            self.local_next_at = float(data.get("local_next_at", 0.0))
+        except (TypeError, ValueError):
+            self.local_next_at = 0.0
         raw_domains = data.get("domains")
         if isinstance(raw_domains, dict):
             self.domains = raw_domains
@@ -209,7 +215,10 @@ class CertLoop:
             "local_next_at": self.local_next_at,
             "domains": self.domains,
         }
-        _atomic_write_text(self.schedule_path, json.dumps(payload))
+        try:
+            _atomic_write_text(self.schedule_path, json.dumps(payload))
+        except OSError as exc:
+            self._log_err(f"Warning: could not save certificate schedule state: {exc}")
 
     def _log_out(self, msg: str) -> None:
         print(redact(msg), file=self.stdout, flush=True)
@@ -275,6 +284,7 @@ class CertLoop:
 
             cert_path = self.cert_path_fn(domain)
             before = _file_sha256(cert_path)
+            clear_domain_failure(domain)
             status = self.process_fn(domain, self.first_pass)
             after = _file_sha256(cert_path)
             if after != before:
@@ -303,12 +313,20 @@ class CertLoop:
             else:
                 any_failed = True
                 meta_failure = read_domain_failure(domain) or {}
-                eff_code = int(meta_failure.get("exit_code") or status or EXIT_TRANSIENT)
+                raw_code = meta_failure.get("exit_code")
+                try:
+                    eff_code = int(raw_code) if raw_code is not None else int(status or EXIT_TRANSIENT)
+                except (TypeError, ValueError):
+                    eff_code = int(status or EXIT_TRANSIENT)
                 if eff_code not in ERROR_CLASSES:
                     eff_code = EXIT_TRANSIENT
                 err_class = ERROR_CLASSES[eff_code]
                 attempts = int(dstate.get("attempts", 0)) + 1
-                retry_after = meta_failure.get("retry_after")
+                raw_retry_after = meta_failure.get("retry_after")
+                try:
+                    retry_after = int(raw_retry_after) if raw_retry_after is not None else None
+                except (TypeError, ValueError):
+                    retry_after = None
                 reason = str(
                     meta_failure.get("reason")
                     or f"certificate management failed (exit {status})"
@@ -372,13 +390,31 @@ class CertLoop:
         return max(1.0, min(candidates) - now)
 
     def run_daemon(self, initial_delay: int = 0) -> None:
-        self.load_state()
+        try:
+            self.load_state()
+        except Exception as exc:
+            self._log_err(
+                f"[dstack-ingress] event=loop_error attempt=0 retry_in_s=0 "
+                f"reason={_quote_reason(str(exc) or type(exc).__name__)}"
+            )
         if initial_delay > 0:
             self._log_out(f"Next certificate check in {initial_delay}s")
             self.sleep_fn(initial_delay)
+        loop_errors = 0
         while True:
-            self.run_once()
-            delay = int(self.next_wakeup())
+            try:
+                self.run_once()
+                delay = int(self.next_wakeup())
+                loop_errors = 0
+            except Exception as exc:
+                loop_errors += 1
+                delay = compute_backoff(
+                    EXIT_TRANSIENT, loop_errors, None, self.clock(), self.jitter_fn
+                )
+                self._log_err(
+                    f"[dstack-ingress] event=loop_error attempt={loop_errors} "
+                    f"retry_in_s={delay} reason={_quote_reason(str(exc) or type(exc).__name__)}"
+                )
             self._log_out(f"Next certificate check in {delay}s")
             self.sleep_fn(delay)
 

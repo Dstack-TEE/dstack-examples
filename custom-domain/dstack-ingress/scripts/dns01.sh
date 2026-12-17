@@ -255,8 +255,8 @@ check_caa() {
 process_domain() {
     local domain="$1" caa=0 rc=0
 
-    if ! certman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"}; then
-        rc=$?
+    certman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"} || rc=$?
+    if [ "$rc" -ne 0 ]; then
         echo "Error: could not register the ACME account" >&2
         acme_common.py record-error --domain "$domain" --code "$rc" --reason "could not register ACME account" || true
         return "$rc"
