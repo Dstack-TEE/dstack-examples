@@ -1,0 +1,127 @@
+#!/bin/sh
+# Offline startup/config regression test. Uses generated keys, temporary
+# fixtures, and command stubs only; it never starts a container or contacts a
+# guest/system. Production path constants are rewritten only in this temp copy.
+set -eu
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+command -v jq >/dev/null || { echo 'jq is required for this test' >&2; exit 1; }
+command -v ssh-keygen >/dev/null || { echo 'ssh-keygen is required for this test' >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+mkdir -p "$tmp/bin" "$tmp/ssh" "$tmp/host-keys" "$tmp/run"
+
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/ca"
+ssh-keygen -q -t rsa -b 2048 -N '' -f "$tmp/rsa-ca"
+ca_key=$(cat "$tmp/ca.pub")
+rsa_key=$(cat "$tmp/rsa-ca.pub")
+app_id=0123456789abcdef0123456789abcdef01234567
+instance_id=abcdef0123456789abcdef0123456789abcdef01
+sibling_instance_id=abcdef0123456789abcdef0123456789abcdef02
+default_response='{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}'
+
+# Keep the deployed entrypoint's paths fixed. Redirect them in this disposable
+# copy, never through production environment variables.
+sed \
+  -e "s|/etc/ssh/host-keys|$tmp/host-keys|g" \
+  -e "s|/etc/ssh|$tmp/ssh|g" \
+  -e "s|/run/sshd|$tmp/run|g" \
+  -e "s|/var/run/dstack.sock|$tmp/dstack.sock|g" \
+  -e "s|/usr/sbin/sshd|$tmp/bin/sshd|g" \
+  "$root/entrypoint.sh" > "$tmp/entrypoint.sh"
+chmod +x "$tmp/entrypoint.sh"
+
+cat > "$tmp/bin/curl" <<'STUB'
+#!/bin/sh
+printf '%s' "$TEST_RESPONSE"
+exit "$TEST_CURL_STATUS"
+STUB
+cat > "$tmp/bin/sshd" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$@" > "$TEST_SSHD_ARGS"
+STUB
+chmod +x "$tmp/bin/"*
+
+run_entrypoint() {
+  env PATH="$tmp/bin:$PATH" \
+  SSH_USER_CA_KEYS="${SSH_USER_CA_KEYS:-}" \
+  TEST_RESPONSE="${TEST_RESPONSE:-$default_response}" \
+  TEST_CURL_STATUS="${TEST_CURL_STATUS:-0}" \
+  TEST_SSHD_ARGS="$tmp/sshd-args" \
+  "$tmp/entrypoint.sh"
+}
+expect_failure() {
+  description=$1
+  ca=$2
+  response=$3
+  curl_status=$4
+  if (
+    SSH_USER_CA_KEYS=$ca
+    TEST_RESPONSE=$response
+    TEST_CURL_STATUS=$curl_status
+    export SSH_USER_CA_KEYS TEST_RESPONSE TEST_CURL_STATUS
+    run_entrypoint
+  ) >"$tmp/failure.out" 2>&1; then
+    echo "expected startup failure: $description" >&2
+    exit 1
+  fi
+  [ ! -e "$tmp/ssh/user_ca_keys" ] || {
+    echo "CA trust file was written after failure: $description" >&2
+    exit 1
+  }
+  [ ! -e "$tmp/ssh/auth_principals" ] || {
+    echo "principal file was written after failure: $description" >&2
+    exit 1
+  }
+}
+
+expect_failure 'missing CA' '' "$default_response" 0
+expect_failure 'whitespace-only CA' '   ' "$default_response" 0
+expect_failure 'invalid CA encoding' 'ssh-ed25519 not-a-key fixture' "$default_response" 0
+expect_failure 'compose placeholder CA' 'ssh-ed25519 AAAA... my-platform-ca' "$default_response" 0
+expect_failure 'non-ed25519 CA' "$rsa_key" "$default_response" 0
+expect_failure 'missing app ID' "$ca_key" '{"instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
+grep -q 'app_id' "$tmp/failure.out"
+expect_failure 'empty app ID' "$ca_key" '{"app_id":"","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
+grep -q 'app_id' "$tmp/failure.out"
+expect_failure 'malformed app ID' "$ca_key" '{"app_id":"not-an-app-id","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
+grep -q 'app_id' "$tmp/failure.out"
+expect_failure 'multiline app ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef0123\n4567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
+grep -q 'app_id' "$tmp/failure.out"
+expect_failure 'valid app ID followed by escaped newline and second ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567\n1123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
+grep -q 'app_id' "$tmp/failure.out"
+expect_failure 'missing instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567"}' 0
+grep -q 'instance_id' "$tmp/failure.out"
+expect_failure 'empty instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":""}' 0
+grep -q 'instance_id' "$tmp/failure.out"
+expect_failure 'malformed instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"instance-id"}' 0
+grep -q 'instance_id' "$tmp/failure.out"
+expect_failure 'multiline instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcd\n ef01"}' 0
+grep -q 'instance_id' "$tmp/failure.out"
+expect_failure 'multiple JSON records' "$ca_key" "$default_response $default_response" 0
+expect_failure 'failed curl with partial valid response' "$ca_key" "$default_response" 22
+
+# Startup writes both supported scopes. The sibling ID is deliberately not
+# written; actual sshd certificate acceptance is tested by test-certificate-principals.sh.
+SSH_USER_CA_KEYS="$ca_key" run_entrypoint
+[ "$(cat "$tmp/ssh/user_ca_keys")" = "$ca_key" ]
+[ "$(cat "$tmp/ssh/auth_principals")" = "$(printf '%s\n%s' "$app_id" "$instance_id")" ]
+grep -Fxq "$app_id" "$tmp/ssh/auth_principals"
+grep -Fxq "$instance_id" "$tmp/ssh/auth_principals"
+if grep -Fxq "$sibling_instance_id" "$tmp/ssh/auth_principals"; then
+  echo 'sibling instance ID must not be an authorized principal' >&2
+  exit 1
+fi
+grep -Fxq "TrustedUserCAKeys=$tmp/ssh/user_ca_keys" "$tmp/sshd-args"
+grep -Fxq "AuthorizedPrincipalsFile=$tmp/ssh/auth_principals" "$tmp/sshd-args"
+grep -Fxq "AuthorizedKeysFile=none" "$tmp/sshd-args"
+grep -Fxq 'PasswordAuthentication no' "$root/sshd_config"
+if grep -q 'KexAlgorithms' "$root/sshd_config" "$tmp/sshd-args"; then
+  echo 'OpenSSH default key exchange must remain enabled' >&2
+  exit 1
+fi
+[ ! -e "$tmp/ssh/authorized_keys" ]
+[ -f "$tmp/host-keys/ssh_host_ed25519_key" ]
+[ -d "$tmp/run" ]
+
+echo 'dev-box certificate-only startup checks passed'
