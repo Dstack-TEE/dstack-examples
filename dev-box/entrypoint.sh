@@ -58,7 +58,7 @@ remove_network() {
   return "$rc"
 }
 reconcile() {
-  remove_network || remove_network || fail 'could not clean up gateway network state'
+  remove_network || remove_network
 }
 mmproxy_pid=''
 sshd_pid=''
@@ -71,16 +71,18 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
-  # A read-only runtime directory must not prevent host network cleanup.
-  reconcile
+  # Neither cleanup failure should prevent the other operation.
+  local network_status=0
+  reconcile || network_status=$?
   rm -f "$allow_file" || echo 'ssh gateway: could not remove peer list' >&2
+  (( network_status == 0 )) || fail 'could not clean up gateway network state'
 }
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap cleanup EXIT
 # A failed CA or guest-agent check must not leave a previous run's rules.
-reconcile
+reconcile || fail 'could not clean up gateway network state'
 /usr/local/sbin/prepare-ssh
 
 # Parse peer addresses from active dstack WireGuard state. Only exact IPv4 /32
