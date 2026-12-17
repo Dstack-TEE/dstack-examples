@@ -14,19 +14,14 @@ services:
     network_mode: host
     uts: host
     environment:
-      # Certificate mode, recommended: one or more SSH CA public keys,
-      # newline-separated, written here literally so they are measured. When
-      # set, only certificates for this app ID get in, and the key channels
-      # below are ignored. See README.
-      # - SSH_USER_CA_KEYS=ssh-ed25519 AAAA... my-ca
-      # One or more public keys, newline-separated (authorized_keys format).
-      # Merged with the platform-managed keys in /host/dstack/user_config;
-      # drop this line to rely on those alone.
-      - SSH_AUTHORIZED_KEYS=${SSH_AUTHORIZED_KEYS}
+      # REQUIRED: replace with valid ed25519 CA key(s), written literally so
+      # they are covered by the measured app-compose. This intentionally
+      # invalid placeholder fails closed (as do unset/empty values). See README.
+      - SSH_USER_CA_KEYS=ssh-ed25519 AAAA... my-platform-ca
     volumes:
       - /:/host:rslave
       - /var/run/docker.sock:/var/run/docker.sock
-      # The guest agent, for the app ID in certificate mode.
+      # The guest agent, for both the app and instance IDs.
       - /var/run/dstack.sock:/var/run/dstack.sock
       # Share the host's devpts so `host-shell` keeps a working terminal.
       - /dev/pts:/dev/pts
