@@ -51,7 +51,7 @@ jobs:
           docker load --input /tmp/dev-box.tar
       - name: Verify OpenSSH version and default KEX
         run: |
-          docker run --rm --entrypoint /bin/sh check -ec '
+          docker run --rm --entrypoint /bin/bash check -eo pipefail -c '
             version=$(ssh -V 2>&1)
             echo "$version"
             echo "$version" | grep -Eq "^OpenSSH_10[.]6p2([[:space:],]|$)"
