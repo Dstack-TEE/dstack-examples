@@ -15,6 +15,9 @@ source /scripts/cert-lib.sh
 # The zone this container writes into, and the switch that turns delegation on.
 DELEGATION_ZONE=${DELEGATION_ZONE:-}
 export DELEGATION_ZONE
+# Whether this container publishes the CAA record that pins issuance to its
+# ACME account. On by default under delegation: there, everyone else who can
+# write the delegation zone can also answer the delegated challenge.
 if [ -n "$DELEGATION_ZONE" ]; then SET_CAA=${SET_CAA:-true}; else SET_CAA=${SET_CAA:-false}; fi
 export SET_CAA
 
@@ -26,13 +29,9 @@ if [ "${DSTACK_LIB_ONLY:-false}" != "true" ]; then
         export DELEGATION_PROPAGATION_SECONDS
     fi
 
-    # Whether this container publishes the CAA record that pins issuance to its
-    # ACME account. On by default under delegation: there, everyone else who can
-    # write the delegation zone can also answer the delegated challenge.
     if ! SET_CAA=$(sanitize_boolean "$SET_CAA" "SET_CAA"); then
         exit 1
     fi
-    export SET_CAA
     if [ -n "$DELEGATION_ZONE" ] && [ "$SET_CAA" = "false" ]; then
         echo "Warning: SET_CAA=false with DELEGATION_ZONE: anyone who can write $DELEGATION_ZONE can get certificates for these domains" >&2
     fi

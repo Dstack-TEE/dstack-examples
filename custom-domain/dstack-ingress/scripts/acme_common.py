@@ -195,8 +195,7 @@ def needs_shortlived_replacement(
         expected = f"{'required' if required else 'preferred'}:{meta['serial']}"
         with contextlib.suppress(OSError):
             with open(fallback_marker_path, encoding="utf-8") as fh:
-                recorded = fh.read().strip()
-                if recorded == expected or (not required and recorded == meta["serial"]):
+                if fh.read().strip() == expected:
                     return False
     if not required and directory_supports_profile(server_url, "shortlived") is False:
         return False
