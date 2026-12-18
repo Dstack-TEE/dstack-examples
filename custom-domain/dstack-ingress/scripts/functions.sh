@@ -159,6 +159,22 @@ sanitize_boolean() {
     esac
 }
 
+sanitize_acme_profile() {
+    local candidate="$1"
+    local name
+    if [ -z "$candidate" ]; then
+        echo ""
+        return 0
+    fi
+    name="${candidate#preferred:}"
+    if [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]]; then
+        echo "$candidate"
+    else
+        echo "Error: Invalid ACME_PROFILE value: $candidate (expected <name> or preferred:<name>)" >&2
+        return 1
+    fi
+}
+
 txt_record_name() {
     local domain="$1"
     if [[ "$domain" == \*.* ]]; then

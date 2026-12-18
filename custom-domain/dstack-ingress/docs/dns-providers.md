@@ -21,11 +21,11 @@ This guide explains how to configure dstack-ingress to work with different DNS p
 
 - `DNS_PROVIDER` - DNS provider to use (`cloudflare`, `linode`, `namecheap`, `route53`). Detected from the provider's credential variable when unset; set it explicitly for `route53`
 - `ACME_EMAIL` - Contact address for the ACME account (`CERTBOT_EMAIL` still works). Published in the evidence, so leave it unset unless you want one
-- `SET_CAA` - Enable CAA record setup: `true` or `false` (default `false`; `true` with `DELEGATION_ZONE`). Except on Cloudflare, this makes a non-wildcard domain's pointer an A record; see the README
+- `SET_CAA` - Enable CAA record setup: `true` or `false` (default `false`; `true` with `DELEGATION_ZONE`). Except on Cloudflare, this makes a non-wildcard domain's pointer an A record; see [DNS Delegation & TLS-ALPN-01](dns-delegation-and-tls-alpn.md)
 - `PORT` - HTTPS port (default: 443)
-- `TXT_PREFIX` - Prefix for TXT records (default: "_dstack-app-address")
+- `TXT_PREFIX` - Prefix for TXT records (default: `"_dstack-app-address"`)
 
-See the [README](README.md#environment-variables) for the full list.
+See [Configuration Reference](configuration.md) for the full list.
 
 ## Provider-Specific Configuration
 
@@ -114,7 +114,7 @@ PolicyDocument:
 - CAA values are merged into the existing record set at the name: only values with the same tag are replaced, so `iodef` and other tags are kept
 - Where a CAA record shares the name (`SET_CAA=true` under `DELEGATION_ZONE`, where it is the default, or on a non-wildcard domain, or any CAA already there), the gateway pointer is an A record to the resolved gateway IP instead of a CNAME, replacing any CNAME or AAAA in the same change. It is refreshed every `RENEW_INTERVAL`
 - Wildcard record names are listed by Route53 as `\052.<domain>`; they are matched as `*.<domain>`
-- It is essential that the AWS service account used can only assume the limited role. See cloudformation example.
+- It is essential that the AWS service account used can only assume the limited role. See [CLOUDFORMATION_EXAMPLE.yaml](../CLOUDFORMATION_EXAMPLE.yaml).
 
 ## Docker Compose Examples
 
@@ -193,7 +193,6 @@ services:
       CERTBOT_EMAIL: ${CERTBOT_EMAIL}
       TARGET_ENDPOINT: http://backend:8080
       SET_CAA: 'true'
-
 ```
 
 ## Migration from Cloudflare-only Setup
@@ -207,7 +206,7 @@ If you're currently using the Cloudflare-only version:
 
 ### DNS Provider Detection
 
-If you see "Could not detect DNS provider type", ensure you have either:
+If you see `"Could not detect DNS provider type"`, ensure you have either:
 - Set `DNS_PROVIDER` environment variable explicitly, OR
 - Set provider-specific credential environment variables (e.g., `CLOUDFLARE_API_TOKEN`)
 

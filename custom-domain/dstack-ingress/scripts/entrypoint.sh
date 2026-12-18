@@ -34,7 +34,8 @@ ALPN=${ALPN:-}
 ACCEPT_PROXY_PROTOCOL=${ACCEPT_PROXY_PROTOCOL:-false}
 SEND_PROXY_PROTOCOL=${SEND_PROXY_PROTOCOL:-false}
 CHALLENGE_TYPE=${CHALLENGE_TYPE:-dns-01}
-RENEW_INTERVAL=${RENEW_INTERVAL:-43200}
+ACME_PROFILE=${ACME_PROFILE:-}
+RENEW_INTERVAL_SET=${RENEW_INTERVAL:+set}
 RENEW_DAYS_BEFORE=${RENEW_DAYS_BEFORE:-}
 DNS_SETUP_TIMEOUT=${DNS_SETUP_TIMEOUT:-1800}
 DNS_SETUP_INTERVAL=${DNS_SETUP_INTERVAL:-15}
@@ -122,10 +123,28 @@ fi
 if ! EVIDENCE_PORT=$(sanitize_port "$EVIDENCE_PORT" "EVIDENCE_PORT"); then
     exit 1
 fi
+if ! ACME_PROFILE=$(sanitize_acme_profile "$ACME_PROFILE"); then
+    exit 1
+fi
+acme_profile_name="${ACME_PROFILE#preferred:}"
+if [ -z "$RENEW_INTERVAL_SET" ]; then
+    if [ "$acme_profile_name" = "shortlived" ]; then
+        RENEW_INTERVAL=21600
+    else
+        RENEW_INTERVAL=43200
+    fi
+fi
 if ! RENEW_INTERVAL=$(sanitize_positive_integer "$RENEW_INTERVAL" "RENEW_INTERVAL"); then
     exit 1
 fi
+if [ "$acme_profile_name" = "shortlived" ] && [ "$RENEW_INTERVAL" -gt 43200 ]; then
+    echo "Warning: ACME_PROFILE=shortlived with RENEW_INTERVAL=${RENEW_INTERVAL}s (>12h) leaves little margin for 6-day certificates" >&2
+fi
 if [ -n "$RENEW_DAYS_BEFORE" ] && ! RENEW_DAYS_BEFORE=$(sanitize_positive_integer "$RENEW_DAYS_BEFORE" "RENEW_DAYS_BEFORE"); then
+    exit 1
+fi
+if [ "$acme_profile_name" = "shortlived" ] && [ -n "$RENEW_DAYS_BEFORE" ] && [ "$RENEW_DAYS_BEFORE" -ge 5 ]; then
+    echo "Error: RENEW_DAYS_BEFORE=${RENEW_DAYS_BEFORE} is incompatible with ACME_PROFILE=${ACME_PROFILE} (6-day certificates would renew on every pass and hit rate limits)" >&2
     exit 1
 fi
 if ! DNS_SETUP_TIMEOUT=$(sanitize_positive_integer "$DNS_SETUP_TIMEOUT" "DNS_SETUP_TIMEOUT"); then
@@ -173,11 +192,12 @@ fi
 export PORT DOMAIN DOMAINS GATEWAY_DOMAIN TARGET_ENDPOINT ROUTING_MAP TXT_PREFIX MAXCONN
 export TIMEOUT_CONNECT TIMEOUT_CLIENT TIMEOUT_SERVER EVIDENCE_SERVER EVIDENCE_PORT ALPN
 export ACCEPT_PROXY_PROTOCOL SEND_PROXY_PROTOCOL
-export ACME_EMAIL ACME_STAGING DETERMINISTIC_TLS_KEY RENEW_INTERVAL RENEW_DAYS_BEFORE
+export ACME_EMAIL ACME_STAGING ACME_PROFILE DETERMINISTIC_TLS_KEY RENEW_INTERVAL RENEW_DAYS_BEFORE
 export DNS_SETUP_TIMEOUT DNS_SETUP_INTERVAL DNS_SETUP_MODE DNS_WEBHOOK_TIMEOUT
 
-# A container restart keeps the filesystem, and with it the last run's pidfile.
+# A container restart keeps the filesystem, and with it the last run's pidfile and loop state.
 rm -f /var/run/haproxy/haproxy.pid
+rm -rf /tmp/dstack-cert-state
 
 case "$CHALLENGE_TYPE" in
     dns-01)

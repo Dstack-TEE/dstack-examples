@@ -19,7 +19,7 @@ Run a single-node Kubernetes cluster inside an Intel TDX Confidential VM with wi
   ```
 - `kubectl` and `jq` installed ([kubectl install guide](https://kubernetes.io/docs/tasks/tools/))
 - A domain you control (for the wildcard certificate)
-- Cloudflare API token with **Zone:Read** and **DNS:Edit** permissions (see [DNS_PROVIDERS.md](../custom-domain/dstack-ingress/DNS_PROVIDERS.md) for other DNS providers)
+- Cloudflare API token with **Zone:Read** and **DNS:Edit** permissions (see [dns-providers.md](../custom-domain/dstack-ingress/docs/dns-providers.md) for other DNS providers)
 
 ## Quick Start
 
@@ -287,7 +287,7 @@ The following are auto-injected by Phala Cloud and used in the compose file:
 
 ### Using a Different DNS Provider
 
-The compose file defaults to Cloudflare. To use a different provider, change `DNS_PROVIDER` and the corresponding credentials. See [DNS_PROVIDERS.md](../custom-domain/dstack-ingress/DNS_PROVIDERS.md) for supported providers (Linode, Namecheap, Route53).
+The compose file defaults to Cloudflare. To use a different provider, change `DNS_PROVIDER` and the corresponding credentials. See [dns-providers.md](../custom-domain/dstack-ingress/docs/dns-providers.md) for supported providers (Linode, Namecheap, Route53).
 
 ### Instance Sizing
 

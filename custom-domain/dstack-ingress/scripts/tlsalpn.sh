@@ -30,20 +30,22 @@ DNS_SETTLE_SECONDS=${DNS_SETTLE_SECONDS:-30}
 
 # All three are written into haproxy.cfg, so they get the same treatment as the
 # settings entrypoint.sh checks.
-if ! TLSALPN_ADDRESS=$(sanitize_host "$TLSALPN_ADDRESS" "TLSALPN_ADDRESS"); then
-    exit 1
-fi
-if ! TLSALPN_PORT=$(sanitize_port "$TLSALPN_PORT" "TLSALPN_PORT"); then
-    exit 1
-fi
-if ! TLS_TERMINATE_PORT=$(sanitize_port "$TLS_TERMINATE_PORT" "TLS_TERMINATE_PORT"); then
-    exit 1
-fi
+if [ "${DSTACK_LIB_ONLY:-false}" != "true" ]; then
+    if ! TLSALPN_ADDRESS=$(sanitize_host "$TLSALPN_ADDRESS" "TLSALPN_ADDRESS"); then
+        exit 1
+    fi
+    if ! TLSALPN_PORT=$(sanitize_port "$TLSALPN_PORT" "TLSALPN_PORT"); then
+        exit 1
+    fi
+    if ! TLS_TERMINATE_PORT=$(sanitize_port "$TLS_TERMINATE_PORT" "TLS_TERMINATE_PORT"); then
+        exit 1
+    fi
 
-if ! DNS_SETTLE_SECONDS=$(sanitize_nonnegative_integer "$DNS_SETTLE_SECONDS" "DNS_SETTLE_SECONDS"); then
-    exit 1
+    if ! DNS_SETTLE_SECONDS=$(sanitize_nonnegative_integer "$DNS_SETTLE_SECONDS" "DNS_SETTLE_SECONDS"); then
+        exit 1
+    fi
 fi
-export LEGO_BIN LEGO_PATH TLSALPN_ADDRESS TLSALPN_PORT
+export LEGO_BIN LEGO_PATH TLSALPN_ADDRESS TLSALPN_PORT TLS_TERMINATE_PORT DNS_SETTLE_SECONDS
 
 # lego stores certificates under $LEGO_PATH/certificates/<domain>.{crt,key};
 # the .crt already holds the full chain.
@@ -163,7 +165,7 @@ ensure_placeholder_certs() {
 }
 
 process_domain() {
-    local domain="$1"
+    local domain="$1" rc=0
 
     # No wildcard check here: reject_wildcards has already refused to start over
     # the same domain list, which cannot change while the container runs.
@@ -172,9 +174,11 @@ process_domain() {
     # Register the ACME account first so the CAA record we print can already
     # pin accounturi. Without this the operator would have to add CAA in a
     # second pass, after the account exists.
-    if ! legoman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"}; then
+    legoman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"} || rc=$?
+    if [ "$rc" -ne 0 ]; then
         echo "Error: failed to register the ACME account" >&2
-        exit 1
+        acme_common.py record-error --domain "$domain" --code "$rc" --reason "failed to register ACME account" || true
+        return "$rc"
     fi
 
     local account_uri caa_value
@@ -203,7 +207,8 @@ process_domain() {
         --challenge tls-alpn-01 \
         --mode "$DNS_SETUP_MODE"; then
         echo "Error: required DNS records for $domain are not in place" >&2
-        exit 1
+        acme_common.py record-error --domain "$domain" --code 1 --reason "required DNS records for $domain are not in place" || true
+        return 1
     fi
 
     # Public DNS being correct is not the same as the gateway acting on it. The
@@ -224,6 +229,10 @@ process_domain() {
 
     legoman.py auto --domain "$domain" ${ACME_EMAIL:+--email "$ACME_EMAIL"}
 }
+
+if [ "${DSTACK_LIB_ONLY:-false}" = "true" ]; then
+    return 0
+fi
 
 reject_wildcards
 setup_py_env
@@ -246,6 +255,6 @@ evidence_start_server
 # The only certificate loop. An earlier split between a one-shot bootstrap and
 # a renewal daemon raced for lego's challenge port, and the loser still spent
 # one of Let's Encrypt's five failed validations per hostname/hour.
-cert_loop &
+certloop.py --mode tls-alpn-01 --daemon &
 
 exec "$@"

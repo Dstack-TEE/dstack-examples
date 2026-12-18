@@ -73,6 +73,12 @@ assert_equal "$(sanitize_alpn 'http/1.1')" "http/1.1" "sanitize_alpn accepts htt
 assert_equal "$(sanitize_alpn '')" "" "sanitize_alpn accepts empty"
 assert_equal "$(sanitize_boolean true FLAG)" "true" "sanitize_boolean accepts true"
 assert_equal "$(sanitize_boolean false FLAG)" "false" "sanitize_boolean accepts false"
+assert_equal "$(sanitize_acme_profile '')" "" "sanitize_acme_profile accepts empty"
+assert_equal "$(sanitize_acme_profile shortlived)" "shortlived" "sanitize_acme_profile accepts shortlived"
+assert_equal "$(sanitize_acme_profile tlsserver)" "tlsserver" "sanitize_acme_profile accepts tlsserver"
+assert_equal "$(sanitize_acme_profile classic)" "classic" "sanitize_acme_profile accepts classic"
+assert_equal "$(sanitize_acme_profile preferred:shortlived)" "preferred:shortlived" "sanitize_acme_profile accepts preferred:shortlived"
+assert_equal "$(sanitize_acme_profile custom_prof-1)" "custom_prof-1" "sanitize_acme_profile accepts custom_prof-1"
 
 
 # Failing cases
@@ -115,6 +121,13 @@ assert_fails "sanitize_alpn rejects newlines" sanitize_alpn $'h2\nhttp/1.1'
 assert_fails "sanitize_alpn rejects spaces" sanitize_alpn "h2, http/1.1"
 assert_fails "sanitize_boolean rejects yes" sanitize_boolean yes FLAG
 assert_fails "sanitize_boolean rejects empty" sanitize_boolean "" FLAG
+assert_fails "sanitize_acme_profile rejects leading dash" sanitize_acme_profile -flag
+assert_fails "sanitize_acme_profile rejects empty preferred" sanitize_acme_profile preferred:
+assert_fails "sanitize_acme_profile rejects preferred leading dash" sanitize_acme_profile preferred:-x
+assert_fails "sanitize_acme_profile rejects spaces" sanitize_acme_profile "bad space"
+assert_fails "sanitize_acme_profile rejects semicolons" sanitize_acme_profile "a;b"
+assert_fails "sanitize_acme_profile rejects newlines" sanitize_acme_profile $'shortlived\nx'
+assert_fails "sanitize_acme_profile rejects >64 chars" sanitize_acme_profile "$(printf 'a%.0s' {1..65})"
 
 routing_map() { ROUTING_MAP="$1" routing_map_entries; }
 assert_equal "$(routing_map $'# apps\n  a.example.com = http://app:80\n\n  # api\n*.example.com=api:8080')" \

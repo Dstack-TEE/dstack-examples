@@ -15,22 +15,26 @@ source /scripts/cert-lib.sh
 # The zone this container writes into, and the switch that turns delegation on.
 DELEGATION_ZONE=${DELEGATION_ZONE:-}
 export DELEGATION_ZONE
-if [ -n "$DELEGATION_ZONE" ] && [ -n "${DELEGATION_PROPAGATION_SECONDS:-}" ]; then
-    if ! DELEGATION_PROPAGATION_SECONDS=$(sanitize_nonnegative_integer "$DELEGATION_PROPAGATION_SECONDS" "DELEGATION_PROPAGATION_SECONDS"); then
-        exit 1
-    fi
-    export DELEGATION_PROPAGATION_SECONDS
-fi
-
 # Whether this container publishes the CAA record that pins issuance to its
 # ACME account. On by default under delegation: there, everyone else who can
 # write the delegation zone can also answer the delegated challenge.
 if [ -n "$DELEGATION_ZONE" ]; then SET_CAA=${SET_CAA:-true}; else SET_CAA=${SET_CAA:-false}; fi
-if ! SET_CAA=$(sanitize_boolean "$SET_CAA" "SET_CAA"); then
-    exit 1
-fi
-if [ -n "$DELEGATION_ZONE" ] && [ "$SET_CAA" = "false" ]; then
-    echo "Warning: SET_CAA=false with DELEGATION_ZONE: anyone who can write $DELEGATION_ZONE can get certificates for these domains" >&2
+export SET_CAA
+
+if [ "${DSTACK_LIB_ONLY:-false}" != "true" ]; then
+    if [ -n "$DELEGATION_ZONE" ] && [ -n "${DELEGATION_PROPAGATION_SECONDS:-}" ]; then
+        if ! DELEGATION_PROPAGATION_SECONDS=$(sanitize_nonnegative_integer "$DELEGATION_PROPAGATION_SECONDS" "DELEGATION_PROPAGATION_SECONDS"); then
+            exit 1
+        fi
+        export DELEGATION_PROPAGATION_SECONDS
+    fi
+
+    if ! SET_CAA=$(sanitize_boolean "$SET_CAA" "SET_CAA"); then
+        exit 1
+    fi
+    if [ -n "$DELEGATION_ZONE" ] && [ "$SET_CAA" = "false" ]; then
+        echo "Warning: SET_CAA=false with DELEGATION_ZONE: anyone who can write $DELEGATION_ZONE can get certificates for these domains" >&2
+    fi
 fi
 
 # ACME_EMAIL / ACME_STAGING are normalised by entrypoint.sh and exported. The
@@ -107,13 +111,11 @@ set_alias_record() {
     local domain="$1"
     echo "Setting alias record for $domain"
     # shellcheck disable=SC2046 # one flag or none
-    dnsman.py set_alias $(with_caa_flag "$domain") \
+    if ! dnsman.py set_alias $(with_caa_flag "$domain") \
         --domain "$domain" \
-        --content "$GATEWAY_DOMAIN"
-
-    if [ $? -ne 0 ]; then
-        echo "Error: Failed to set alias record for $domain"
-        exit 1
+        --content "$GATEWAY_DOMAIN"; then
+        echo "Error: Failed to set alias record for $domain" >&2
+        return 1
     fi
     echo "Alias record set for $domain"
 }
@@ -125,13 +127,11 @@ set_txt_record() {
     local txt_domain
     txt_domain=$(txt_record_name "$domain")
 
-    dnsman.py set_txt \
+    if ! dnsman.py set_txt \
         --domain "$txt_domain" \
-        --content "$(txt_record_value)"
-
-    if [ $? -ne 0 ]; then
-        echo "Error: Failed to set TXT record for $domain"
-        exit 1
+        --content "$(txt_record_value)"; then
+        echo "Error: Failed to set TXT record for $domain" >&2
+        return 1
     fi
 }
 
@@ -257,27 +257,37 @@ check_caa() {
 }
 
 process_domain() {
-    local domain="$1" caa=0
+    local domain="$1" caa=0 rc=0
 
-    if ! certman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"}; then
+    certman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"} || rc=$?
+    if [ "$rc" -ne 0 ]; then
         echo "Error: could not register the ACME account" >&2
-        return 1
+        acme_common.py record-error --domain "$domain" --code "$rc" --reason "could not register ACME account" || true
+        return "$rc"
     fi
 
     if [ -n "$DELEGATION_ZONE" ]; then
         # Delegation: the operator created the CNAMEs once, before deploying,
         # and everything they point at is published here -- first, because
         # checking the aliases proves nothing until their targets exist.
-        delegation_publish "$domain" || {
+        if ! delegation_publish "$domain"; then
             echo "Error: could not publish $domain into $DELEGATION_ZONE" >&2
+            acme_common.py record-error --domain "$domain" --code 1 --reason "could not publish $domain into $DELEGATION_ZONE" || true
             return 1
-        }
+        fi
     else
-        set_alias_record "$domain"
-        set_txt_record "$domain"
+        if ! set_alias_record "$domain"; then
+            acme_common.py record-error --domain "$domain" --code 1 --reason "failed to set alias record for $domain" || true
+            return 1
+        fi
+        if ! set_txt_record "$domain"; then
+            acme_common.py record-error --domain "$domain" --code 1 --reason "failed to set TXT record for $domain" || true
+            return 1
+        fi
     fi
     if ! publish_caa "$domain"; then
         echo "Error: could not publish the CAA record for $domain" >&2
+        acme_common.py record-error --domain "$domain" --code 1 --reason "could not publish CAA record for $domain" || true
         return 1
     fi
 
@@ -296,6 +306,7 @@ process_domain() {
         fi
         if ! delegation_guide "$domain" "$want"; then
             echo "Error: required DNS records for $domain are not in place" >&2
+            acme_common.py record-error --domain "$domain" --code 1 --reason "required delegated DNS records not in place" || true
             return 1
         fi
     fi
@@ -305,11 +316,16 @@ process_domain() {
     check_caa "$domain" || caa=$?
     if [ "$caa" -eq 3 ]; then
         if [ "$SET_CAA" = "true" ]; then
-            echo "Error: the CAA published for $domain was not in force within ${DNS_SETUP_TIMEOUT}s" >&2
+            local msg="the CAA published for $domain was not in force within ${DNS_SETUP_TIMEOUT}s"
+            echo "Error: $msg" >&2
+            acme_common.py record-error --domain "$domain" --code 1 --reason "$msg" || true
+            return 1
         else
-            echo "Error: CAA forbids issuing $domain with this account. Fix or delete that CAA record, or set SET_CAA=true to have this container publish one" >&2
+            local msg="CAA forbids issuing $domain with this account. Fix or delete that CAA record, or set SET_CAA=true to have this container publish one"
+            echo "Error: $msg" >&2
+            acme_common.py record-error --domain "$domain" --code 11 --reason "$msg" || true
+            return 11
         fi
-        return 1
     fi
 
     issue_certificate "$domain"
@@ -321,6 +337,10 @@ issue_certificate() {
     # account when none is given.
     certman.py auto --domain "$1" ${ACME_EMAIL:+--email "$ACME_EMAIL"}
 }
+
+if [ "${DSTACK_LIB_ONLY:-false}" = "true" ]; then
+    return 0
+fi
 
 setup_py_env
 setup_certbot_env
@@ -346,7 +366,7 @@ have_any_cert() {
 next_check=0
 if ! have_any_cert; then
     startup_status=0
-    run_pass || startup_status=$?
+    certloop.py --mode dns-01 --once || startup_status=$?
     case $startup_status in
         0) next_check=${RENEW_INTERVAL:-43200} ;;
         3) next_check=60 ;;
@@ -364,6 +384,6 @@ haproxy_emit_tls_frontend ":${PORT}$(haproxy_accept_proxy)"
 haproxy_emit_backends
 
 evidence_start_server
-cert_loop "$next_check" &
+certloop.py --mode dns-01 --daemon --initial-delay "$next_check" &
 
 exec "$@"
