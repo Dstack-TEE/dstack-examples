@@ -12,7 +12,7 @@ This is a certificate-only major version. `SSH_USER_CA_KEYS` must be set to one 
 ```yaml
 services:
   dev-box:
-    image: ghcr.io/dstack-tee/dstack-dev-box:sha-bcc4e6b@sha256:386bb9f56e4c5574f43a36a5214bdda43d2451857e2d5011602bde8e4717a24f
+    image: ghcr.io/dstack-tee/dstack-dev-box:sha-3dfef0b@sha256:2d181a490847be88f21fd83f7d6eea50236a3b2e572a00244ab5fa9a63da5d67
     restart: unless-stopped
     privileged: true
     pid: host
@@ -60,9 +60,25 @@ ssh-keygen -s ca_key -I alice -n "$APP_ID" -V +1h ~/.ssh/id_ed25519.pub
 
 Both principals are lowercase hex without `0x`. This writes `~/.ssh/id_ed25519-cert.pub`, which `ssh` presents automatically alongside the key. A certificate stays valid until it expires; keep validity short. An SSH session already open is not closed when its certificate expires.
 
+## Gateway setup
+
+This version requires a dstack gateway that sends the PROXY protocol on TCP port 22. Set this in the measured **app-compose.json**, not in the service's Docker Compose YAML. Merge the port entry with any existing policy; preserve other ports and `restrict_mode`.
+
+```json
+{
+  "port_policy": {
+    "ports": [{ "port": 22, "pp": true }]
+  }
+}
+```
+
+The gateway opens a new TCP connection to the CVM. Without client address forwarding, OpenSSH's default `PerSourcePenalties` would group all users of that gateway together. On port 22, go-mmproxy accepts PROXY v1 or v2 from the gateway and passes the original client address to the loopback-only SSH server. OpenSSH can then apply the default penalties separately. The address is supplied by the gateway, not cryptographically bound to the certificate. A gateway or upstream load balancer that misreports addresses can still affect logging and rate limits. Certificates remain mandatory.
+
+The dev box reads gateway peer IPv4 `/32` addresses from live `dstack-wgN` WireGuard interfaces on startup. It refuses to start without trusted peers. Restart the container after the gateway peer list changes. Plain SSH to port 22 without a PROXY header is not supported, nor is a direct connection from outside the gateway tunnel.
+
 ## Connect
 
-`sshd` listens on port `22`, the same as the 0.5.x dev image. Reach it through the dstack-gateway by adding this to `~/.ssh/config`:
+Reach the service through the dstack gateway by adding this to `~/.ssh/config`:
 
 ```
 Host my-app
@@ -74,6 +90,14 @@ Use the target instance ID for `<id>` when connecting to one specific CVM. To re
 
 > [!NOTE]
 > On macOS the system `openssl` is LibreSSL, which can time out with this `ProxyCommand`. Install OpenSSL with `brew install openssl` and make sure it's first on your `PATH`.
+
+### Troubleshooting
+
+From a local console or an existing dev-box session, use `host-shell ss -ltn` to check the gateway listener on port 22 and the SSH backend on `127.0.0.1:2222`. From the host network namespace the loopback backend accepts ordinary SSH with a valid certificate; it is not a public port. Check the container log for the certificate ID and the client address. If a connection closes before the SSH banner, check the port policy and WireGuard peer list first.
+
+The container shares the guest network namespace. It reserves policy rule priority and table 10222 for TCP replies from `127.0.0.1:2222` on loopback, and filters port 22 at INPUT. Inspect with `host-shell ip -4 rule show`, `host-shell ip -4 route show table 10222` and `host-shell iptables -S INPUT`. It does not change the main routing table.
+
+**IPv6 client addresses are not supported; Phala Cloud ingress is IPv4-only.** An IPv6 source in the PROXY header is rejected before an SSH banner, not forwarded to another service. Startup logs `ssh gateway: IPv6 client addresses unsupported; rejecting IPv6 PROXY sources via [ff02::1]:0`. A rejected connection logs `failed to establish upstream connection` with `targetAddr` set to `[ff02::1]:0` (an invalid TCP destination).
 
 ## What you get
 
@@ -107,7 +131,7 @@ The host rootfs is a read-only, dm-verity-protected image, so tools can't be ins
 
 ## Build and pin the image
 
-The image is built from this directory by [`build-dev-box.yml`](../.github/workflows/build-dev-box.yml). It uses the immutable base `debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`, one Debian snapshot (`20261205T000000Z`) for trixie, updates, security, and backports, and exact OpenSSH `1:10.6p2-1~bpo13+1` package versions.
+The image is built from this directory by [`build-dev-box.yml`](../.github/workflows/build-dev-box.yml). It uses the immutable base `debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`, one Debian snapshot (`20261205T000000Z`) for trixie, updates, security, and backports, and exact package versions for OpenSSH (`1:10.6p2-1~bpo13+1`) and go-mmproxy (`2.2.1-2+b3`).
 
 To reproduce locally on a machine with Docker Buildx and Skopeo installed, run from the repository root:
 

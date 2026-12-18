@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'dev-box/prepare-ssh.sh'
       - 'dev-box/Dockerfile'
       - 'dev-box/entrypoint.sh'
       - 'dev-box/host-shell'
@@ -12,6 +13,7 @@ on:
       - '.github/workflows/build-dev-box.yml'
   pull_request:
     paths:
+      - 'dev-box/prepare-ssh.sh'
       - 'dev-box/test-*.sh'
       - 'dev-box/Dockerfile'
       - 'dev-box/entrypoint.sh'
@@ -66,10 +68,15 @@ jobs:
         if: matrix.runner == 'first'
         run: |
           dev-box/test-startup.sh
+          sudo modprobe wireguard
           for scope in dual app-only; do
-            docker run --rm -i --network none --entrypoint /bin/bash \
+            docker run --rm -i --network none --cap-add NET_ADMIN --entrypoint /bin/bash \
               -e DEV_BOX_TEST=isolated check -s -- "$scope" < dev-box/test-certificate-principals.sh
           done
+      - name: Test gateway source addresses and OpenSSH penalties
+        if: matrix.runner == 'first'
+        timeout-minutes: 3
+        run: bash dev-box/test-gateway.sh
       - name: Record OCI manifest digest
         run: |
           set -euo pipefail
