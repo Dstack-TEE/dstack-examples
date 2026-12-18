@@ -28,7 +28,7 @@ dstack-ingress is a HAProxy-based L4 (TCP) proxy that provides:
 ```yaml
 services:
   dstack-ingress:
-    image: ghcr.io/dstack-tee/dstack-ingress:2.8@sha256:60e682449534715a2f2e5b72326ca4229209c8e26c931c6f34d27e02200ac086
+    image: ghcr.io/dstack-tee/dstack-ingress:2.9@sha256:79c6db14c7e90e91b15f1fd2d48bb0789915945e6abb8b32b6c75a95056a221a
     ports:
       - "443:443"
     environment:
@@ -66,7 +66,7 @@ Use `ROUTING_MAP` to route different domains to different backends via SNI:
 ```yaml
 services:
   ingress:
-    image: ghcr.io/dstack-tee/dstack-ingress:2.8@sha256:60e682449534715a2f2e5b72326ca4229209c8e26c931c6f34d27e02200ac086
+    image: ghcr.io/dstack-tee/dstack-ingress:2.9@sha256:79c6db14c7e90e91b15f1fd2d48bb0789915945e6abb8b32b6c75a95056a221a
     ports:
       - "443:443"
     environment:
@@ -110,7 +110,7 @@ volumes:
 ```yaml
 services:
   dstack-ingress:
-    image: ghcr.io/dstack-tee/dstack-ingress:2.8@sha256:60e682449534715a2f2e5b72326ca4229209c8e26c931c6f34d27e02200ac086
+    image: ghcr.io/dstack-tee/dstack-ingress:2.9@sha256:79c6db14c7e90e91b15f1fd2d48bb0789915945e6abb8b32b6c75a95056a221a
     ports:
       - "443:443"
     environment:
