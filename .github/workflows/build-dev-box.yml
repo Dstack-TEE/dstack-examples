@@ -12,6 +12,7 @@ on:
       - '.github/workflows/build-dev-box.yml'
   pull_request:
     paths:
+      - 'dev-box/test-*.sh'
       - 'dev-box/Dockerfile'
       - 'dev-box/entrypoint.sh'
       - 'dev-box/host-shell'
@@ -61,6 +62,14 @@ jobs:
             echo "Preferred KEX: client=$client_kex server=$server_kex"
             test "$server_kex" = mlkem768x25519-sha256
           '
+      - name: Test certificate-only startup and SSH access
+        if: matrix.runner == 'first'
+        run: |
+          dev-box/test-startup.sh
+          for scope in dual app-only; do
+            docker run --rm -i --network none --entrypoint /bin/bash \
+              -e DEV_BOX_TEST=isolated check -s -- "$scope" < dev-box/test-certificate-principals.sh
+          done
       - name: Record OCI manifest digest
         run: |
           set -euo pipefail
