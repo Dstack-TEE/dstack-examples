@@ -33,6 +33,11 @@ def main():
         help="set_txt: succeed even if other values could not be deleted",
     )
     parser.add_argument(
+        "--add",
+        action="store_true",
+        help="set_txt: add this value without deleting others",
+    )
+    parser.add_argument(
         "--with-caa",
         action="store_true",
         help="set_alias: the name also carries a CAA record",
@@ -78,7 +83,10 @@ def main():
                 sys.exit(1)
 
             success = provider.set_txt_record(
-                args.domain, args.content, tolerate_stale=args.tolerate_stale
+                args.domain,
+                args.content,
+                tolerate_stale=args.tolerate_stale,
+                exclusive=not args.add,
             )
             if not success:
                 print(f"Failed to set TXT record for {args.domain}", file=sys.stderr)
@@ -86,7 +94,7 @@ def main():
             print(f"Successfully set TXT record for {args.domain}")
 
         elif args.action == "unset_txt":
-            success = provider.unset_txt_record(args.domain)
+            success = provider.unset_txt_record(args.domain, content=args.content)
             if not success:
                 print(f"Failed to unset TXT record for {args.domain}", file=sys.stderr)
                 sys.exit(1)

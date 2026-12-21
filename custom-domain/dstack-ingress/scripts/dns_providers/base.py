@@ -329,28 +329,45 @@ class DNSProvider(ABC):
         return self.create_dns_record(new_record)
 
     def set_txt_record(
-        self, name: str, content: str, ttl: int = 60, tolerate_stale: bool = False
+        self,
+        name: str,
+        content: str,
+        ttl: int = 60,
+        tolerate_stale: bool = False,
+        exclusive: bool = True,
     ) -> bool:
-        """Set a TXT record (create new, then delete the others).
+        """Set a TXT record.
+
+        By default this makes `content` the only value at `name` (used for
+        `_dstack-app-address`). Challenge writes pass exclusive=False so a
+        replica adds its own value without deleting another replica's.
 
         Args:
             name: The record name
             content: The TXT content
             ttl: Time to live
-            tolerate_stale: Succeed even if other values could not be deleted
+            tolerate_stale: Exclusive mode: succeed even if other values
+                could not be deleted
+            exclusive: If True, delete other values once ours is in place
 
         Returns:
             True if successful, False otherwise
         """
+        def wanted(record):
+            return record.content in (content, f'"{content}"')
+
         new_record = DNSRecord(
             id=None, name=name, type=RecordType.TXT, content=content, ttl=ttl
         )
-        return self._replace_records(
-            new_record,
-            lambda r: r.content in (content, f'"{content}"'),
-            "same content",
-            strict=not tolerate_stale,
-        )
+        if exclusive:
+            return self._replace_records(
+                new_record, wanted, "same content", strict=not tolerate_stale
+            )
+        records = self.get_dns_records(name, RecordType.TXT)
+        if any(wanted(r) for r in records):
+            print("TXT record with the same content already exists")
+            return True
+        return self.create_dns_record(new_record)
 
     def unset_records(self, name: str, record_type: RecordType) -> bool:
         """Delete every record of one type at a name.
@@ -377,9 +394,30 @@ class DNSProvider(ABC):
                 ok = False
         return ok
 
-    def unset_txt_record(self, name: str) -> bool:
-        """Delete all TXT records for a name."""
-        return self.unset_records(name, RecordType.TXT)
+    def unset_txt_record(self, name: str, content: Optional[str] = None) -> bool:
+        """Delete TXT records for a name.
+
+        With `content`, only that value is removed, so a replica's cleanup
+        cannot delete another replica's in-flight challenge. Without it,
+        every TXT at the name is removed.
+        """
+        if content is None:
+            return self.unset_records(name, RecordType.TXT)
+        wanted = (content, f'"{content}"')
+        ok = True
+        for record in self.get_dns_records(name, RecordType.TXT):
+            if record.content not in wanted:
+                continue
+            if not record.id:
+                print(
+                    f"Warning: TXT record for {name} has no id; cannot delete",
+                    file=sys.stderr,
+                )
+                ok = False
+                continue
+            if not self.delete_dns_record(record.id, name):
+                ok = False
+        return ok
 
     def set_caa_record(
         self,

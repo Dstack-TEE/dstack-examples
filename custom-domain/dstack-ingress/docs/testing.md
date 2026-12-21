@@ -360,6 +360,7 @@ this before suspecting the proxy.
 
 ```bash
 python3 scripts/tests/test_dnsguide.py     # DNS/CAA parsing and record building
+python3 scripts/tests/test_txt_records.py  # challenge TXT adds/deletes only its own value
 python3 scripts/tests/test_route53.py      # Route53 record names and changes
 python3 scripts/tests/test_certman.py      # certbot commands, profiles, lineages, renewal window
 python3 scripts/tests/test_legoman.py      # lego profiles, immediate replacement, error classification

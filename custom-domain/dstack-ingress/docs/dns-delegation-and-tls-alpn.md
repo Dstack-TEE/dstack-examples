@@ -33,6 +33,10 @@ _dstack-app-address.svc.example.com.deleg.example.net  TXT    "<app-id>:<port>"
 _acme-challenge.svc.example.com.deleg.example.net      TXT    <challenge>   (transient)
 ```
 
+Challenge TXT writes add a value and cleanups delete only that value, so two
+instances of the same app can prove control at once without deleting each
+other's in-flight record. `_dstack-app-address` is still a single value.
+
 With `SET_CAA` the gateway pointer and the CAA share a name. Cloudflare answers a CAA query with the CAA beside a CNAME, so the pointer stays a CNAME there. Elsewhere it is an A record: by the DNS rules resolvers follow a CNAME without looking beside it, and Route53 and Linode refuse the pair. The address is the one `GATEWAY_DOMAIN` resolves to when the container writes it, and it is refreshed every `RENEW_INTERVAL`, so a gateway move reaches DNS only then, and only one of the gateway's addresses is published.
 
 **A wildcard needs a fourth CNAME.** RFC 8659 evaluates `*.app.example.com` at `app.example.com`, so the base gets its own alias and the container publishes `issuewild` and `issue` CAA records behind it:

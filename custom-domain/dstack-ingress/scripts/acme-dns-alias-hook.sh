@@ -35,9 +35,10 @@ case "$action" in
     auth)
         : "${CERTBOT_VALIDATION:?CERTBOT_VALIDATION not set}"
         echo "acme-dns-alias-hook: writing challenge TXT to delegated record $record"
-        # A stale challenge value that cannot be deleted is harmless: the CA
+        # Add our value only. Replacing the whole set would delete another
+        # replica's in-flight challenge. A leftover value is harmless: the CA
         # accepts the record set as long as one value matches.
-        dnsman.py set_txt --tolerate-stale --domain "$record" --content="$CERTBOT_VALIDATION"
+        dnsman.py set_txt --add --domain "$record" --content="$CERTBOT_VALIDATION"
         # certbot asks Let's Encrypt to validate immediately after this hook
         # returns, so wait for the record to propagate before returning.
         #
@@ -52,9 +53,10 @@ case "$action" in
         ;;
     cleanup)
         echo "acme-dns-alias-hook: removing challenge TXT $record"
-        # Non-fatal: a failed cleanup leaves a stale TXT in the delegated zone,
-        # which the next auth overwrites; it must not fail the whole run.
-        dnsman.py unset_txt --domain "$record" || true
+        # Delete only our value. Wiping the name would remove another replica's
+        # in-flight challenge. Non-fatal: a leftover value is harmless.
+        : "${CERTBOT_VALIDATION:?CERTBOT_VALIDATION not set}"
+        dnsman.py unset_txt --domain "$record" --content="$CERTBOT_VALIDATION" || true
         ;;
     *)
         echo "acme-dns-alias-hook: usage: $0 <auth|cleanup>" >&2
