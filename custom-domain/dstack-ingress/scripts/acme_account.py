@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import urllib.parse
+from datetime import datetime, timezone
 from typing import Dict, Optional, Tuple
 from urllib.error import HTTPError
 from urllib.parse import urlparse
@@ -115,7 +116,14 @@ def write_certbot_account(
     )
     write_file(
         os.path.join(path, "meta.json"),
-        json.dumps({"creation_host": "dstack-ingress"}).encode(),
+        json.dumps(
+            {
+                "creation_dt": datetime.now(timezone.utc).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+                "creation_host": "dstack-ingress",
+            }
+        ).encode(),
     )
     return path
 
