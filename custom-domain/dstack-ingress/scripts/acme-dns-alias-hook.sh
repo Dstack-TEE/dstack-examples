@@ -50,6 +50,18 @@ case "$action" in
         # "During secondary validation: Incorrect TXT record found". The dns-01
         # plugin path waits 120s for the same reason.
         sleep "${DELEGATION_PROPAGATION_SECONDS:-120}"
+        # Route53/Namecheap add is read-modify-write. A concurrent replica can
+        # drop our value after we wrote it. Re-read at the *end* of the wait so
+        # a later overwrite is visible; re-add once if missing.
+        if ! dnsman.py has_txt --domain "$record" --content="$CERTBOT_VALIDATION"; then
+            echo "acme-dns-alias-hook: challenge TXT missing after wait; writing again" >&2
+            dnsman.py set_txt --add --domain "$record" --content="$CERTBOT_VALIDATION"
+            sleep "${DELEGATION_RECHECK_SECONDS:-30}"
+            if ! dnsman.py has_txt --domain "$record" --content="$CERTBOT_VALIDATION"; then
+                echo "acme-dns-alias-hook: challenge TXT still missing after re-add" >&2
+                exit 1
+            fi
+        fi
         ;;
     cleanup)
         echo "acme-dns-alias-hook: removing challenge TXT $record"

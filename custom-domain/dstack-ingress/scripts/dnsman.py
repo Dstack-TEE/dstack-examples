@@ -14,7 +14,7 @@ def main():
     )
     parser.add_argument(
         "action",
-        choices=["set_cname", "set_alias", "set_txt", "unset_txt", "set_caa"],
+        choices=["set_cname", "set_alias", "set_txt", "has_txt", "unset_txt", "set_caa"],
         help="Action to perform",
     )
     parser.add_argument("--domain", default="", help="Domain name")
@@ -92,6 +92,16 @@ def main():
                 print(f"Failed to set TXT record for {args.domain}", file=sys.stderr)
                 sys.exit(1)
             print(f"Successfully set TXT record for {args.domain}")
+
+        elif args.action == "has_txt":
+            if not args.content:
+                print("Error: --content is required for has_txt", file=sys.stderr)
+                sys.exit(1)
+            if provider.has_txt_record(args.domain, args.content):
+                print(f"TXT record present for {args.domain}")
+            else:
+                print(f"TXT record missing for {args.domain}", file=sys.stderr)
+                sys.exit(1)
 
         elif args.action == "unset_txt":
             success = provider.unset_txt_record(args.domain, content=args.content)

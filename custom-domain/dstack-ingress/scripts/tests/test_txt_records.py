@@ -103,6 +103,13 @@ class TestAdditiveChallengeTxt(unittest.TestCase):
         self.assertTrue(provider.set_txt_record(name, "new-app:443"))
         self.assertEqual(provider.values(name), ["new-app:443"])
 
+    def test_has_txt_sees_only_matching_content(self):
+        provider = FakeProvider(
+            [DNSRecord(id="1", name=CHALLENGE, type=RecordType.TXT, content=THEIRS)]
+        )
+        self.assertFalse(provider.has_txt_record(CHALLENGE, OURS))
+        self.assertTrue(provider.has_txt_record(CHALLENGE, THEIRS))
+
 
 def namecheap_provider(hosts):
     provider = NamecheapDNSProvider.__new__(NamecheapDNSProvider)
@@ -234,6 +241,7 @@ class TestAliasHook(unittest.TestCase):
             "CERTBOT_DOMAIN": "app.example.com",
             "CERTBOT_VALIDATION": OURS,
             "DELEGATION_PROPAGATION_SECONDS": "0",
+            "DELEGATION_RECHECK_SECONDS": "0",
         }
 
     def tearDown(self):
@@ -267,6 +275,26 @@ class TestAliasHook(unittest.TestCase):
         logged = self._logged()
         self.assertTrue(logged.startswith("unset_txt "), logged)
         self.assertIn(OURS, logged)
+        self.assertIn("--content=", logged)
+
+    def test_auth_readds_if_the_value_is_missing_after_wait(self):
+        stub = os.path.join(self.dir, "dnsman.py")
+        state = os.path.join(self.dir, "has_txt.count")
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                f"open({self.log!r}, 'a').write(' '.join(sys.argv[1:]) + chr(10))\n"
+                "if sys.argv[1] == 'has_txt':\n"
+                f"    n = int(open({state!r}).read()) if os.path.exists({state!r}) else 0\n"
+                f"    open({state!r}, 'w').write(str(n + 1))\n"
+                "    sys.exit(0 if n else 1)\n"
+            )
+        os.chmod(stub, stat.S_IRWXU)
+        self._run("auth")
+        logged = self._logged()
+        self.assertEqual(logged.count("set_txt "), 2, logged)
+        self.assertEqual(logged.count("has_txt "), 2, logged)
 
 
 if __name__ == "__main__":

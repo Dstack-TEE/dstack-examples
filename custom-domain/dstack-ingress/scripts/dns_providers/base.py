@@ -369,6 +369,13 @@ class DNSProvider(ABC):
             return True
         return self.create_dns_record(new_record)
 
+    def has_txt_record(self, name: str, content: str) -> bool:
+        wanted = (content, f'"{content}"')
+        return any(
+            r.content in wanted
+            for r in self.get_dns_records(name, RecordType.TXT)
+        )
+
     def unset_records(self, name: str, record_type: RecordType) -> bool:
         """Delete every record of one type at a name.
 
