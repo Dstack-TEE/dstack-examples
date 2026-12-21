@@ -213,6 +213,22 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertEqual(os.environ["EXEC_PATH"], "/scripts/acme-dns-alias-hook.sh")
         self.assertEqual(legoman._challenge_flags(), ["--dns", "exec"])
 
+    def test_imports_certbot_wildcard_lineage(self):
+        live = os.path.join(self.root, "live", "_wildcard.example.com")
+        os.makedirs(live)
+        with open(os.path.join(live, "fullchain.pem"), "w", encoding="utf-8") as fh:
+            fh.write("CRT\n")
+        with open(os.path.join(live, "privkey.pem"), "w", encoding="utf-8") as fh:
+            fh.write("KEY\n")
+        n = legoman.import_certbot_lineages(os.path.join(self.root, "live"))
+        self.assertEqual(n, 1)
+        crt, key = legoman.cert_paths("*.example.com")
+        with open(crt, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "CRT\n")
+        with open(key, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "KEY\n")
+        self.assertEqual(legoman.import_certbot_lineages(os.path.join(self.root, "live")), 0)
+
     def test_maps_ingress_credentials_to_lego_names(self):
         os.environ["CLOUDFLARE_API_TOKEN"] = "cf-token"
         os.environ["LINODE_API_TOKEN"] = "linode-token"
