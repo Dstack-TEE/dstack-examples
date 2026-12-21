@@ -59,6 +59,18 @@ class LegomanProfileTest(unittest.TestCase):
         "DETERMINISTIC_TLS_KEY",
         "DETERMINISTIC_ACME_ACCOUNT",
         "DSTACK_CERT_STATE_DIR",
+        "CHALLENGE_TYPE",
+        "DELEGATION_ZONE",
+        "CLOUDFLARE_API_TOKEN",
+        "LINODE_API_TOKEN",
+        "NAMECHEAP_USERNAME",
+        "CF_DNS_API_TOKEN",
+        "LINODE_TOKEN",
+        "NAMECHEAP_API_USER",
+        "EXEC_MODE",
+        "EXEC_PATH",
+        "DNS_PROVIDER",
+        "TLS_KEY_TYPE",
     )
 
     def setUp(self):
@@ -163,8 +175,9 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertEqual(cmds[0][1:3], ["accounts", "register"])
 
     def test_register_recovers_the_derived_account_key(self):
-        # lego v5.3.1 CreateRecoverFlags has no --accept-tos. recover still
-        # prompts; stdin y is the non-interactive path. ToS is only on register/run.
+        # lego v5.10.3 CreateRecoverFlags has no --accept-tos. recover still
+        # prompts "Do you want to proceed?"; there is no --yes. stdin y is the
+        # non-interactive path. ToS is only on register/run.
         os.environ["DETERMINISTIC_ACME_ACCOUNT"] = "true"
         key = ec.generate_private_key(ec.SECP256R1())
         cmds = []
@@ -190,6 +203,41 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertIn("EC256", cmds[0])
         self.assertIn(legoman.NO_EMAIL_ACCOUNT, cmds[0])
         self.assertEqual(stdins, ["y\n"])
+        self.assertIn("--key-type", cmds[0])
+        self.assertEqual(cmds[0][cmds[0].index("--key-type") + 1], "EC256")
+
+    def test_dns01_delegation_uses_exec_raw(self):
+        os.environ["CHALLENGE_TYPE"] = "dns-01"
+        os.environ["DELEGATION_ZONE"] = "deleg.example.net"
+        self.assertEqual(legoman._dns_flags(), ["--dns", "exec"])
+        self.assertEqual(os.environ["EXEC_MODE"], "RAW")
+        self.assertEqual(os.environ["EXEC_PATH"], "/scripts/acme-dns-alias-hook.sh")
+        self.assertEqual(legoman._challenge_flags(), ["--dns", "exec"])
+
+    def test_imports_certbot_wildcard_lineage(self):
+        live = os.path.join(self.root, "live", "_wildcard.example.com")
+        os.makedirs(live)
+        with open(os.path.join(live, "fullchain.pem"), "w", encoding="utf-8") as fh:
+            fh.write("CRT\n")
+        with open(os.path.join(live, "privkey.pem"), "w", encoding="utf-8") as fh:
+            fh.write("KEY\n")
+        n = legoman.import_certbot_lineages(os.path.join(self.root, "live"))
+        self.assertEqual(n, 1)
+        crt, key = legoman.cert_paths("*.example.com")
+        with open(crt, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "CRT\n")
+        with open(key, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "KEY\n")
+        self.assertEqual(legoman.import_certbot_lineages(os.path.join(self.root, "live")), 0)
+
+    def test_maps_ingress_credentials_to_lego_names(self):
+        os.environ["CLOUDFLARE_API_TOKEN"] = "cf-token"
+        os.environ["LINODE_API_TOKEN"] = "linode-token"
+        os.environ["NAMECHEAP_USERNAME"] = "user"
+        legoman.apply_dns_credentials()
+        self.assertEqual(os.environ["CF_DNS_API_TOKEN"], "cf-token")
+        self.assertEqual(os.environ["LINODE_TOKEN"], "linode-token")
+        self.assertEqual(os.environ["NAMECHEAP_API_USER"], "user")
 
 
 if __name__ == "__main__":

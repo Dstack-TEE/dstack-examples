@@ -6,12 +6,12 @@ Run: python3 scripts/tests/test_acme_account.py
 
 import json
 import os
-import shutil
 import sys
-import tempfile
 import unittest
 from urllib.parse import parse_qs, urlparse
 from unittest import mock
+
+from cryptography.hazmat.primitives import serialization
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -33,6 +33,15 @@ class TestDeriveAccountKey(unittest.TestCase):
         )
         self.assertEqual(a.curve.name, "secp256r1")
 
+    def test_jwk_roundtrip_to_pem(self):
+        key = acme_account.derive_account_key(bytes(range(32)))
+        pem = acme_account.pem_from_jwk(acme_account.private_jwk(key))
+        loaded = serialization.load_pem_private_key(pem, password=None)
+        self.assertEqual(
+            loaded.private_numbers().private_value,
+            key.private_numbers().private_value,
+        )
+
     def test_getkey_uses_a_dedicated_path(self):
         payload = json.dumps({"key": bytes(range(32)).hex()}).encode()
         with mock.patch(
@@ -51,37 +60,6 @@ class TestDeriveAccountKey(unittest.TestCase):
             acme_account.derive_account_key(bytes(range(32))).private_numbers().private_value,
         )
         self.assertIn("--unix-socket", argv)
-
-
-class TestCertbotAccountFiles(unittest.TestCase):
-    def setUp(self):
-        self.root = tempfile.mkdtemp()
-        self.key = acme_account.derive_account_key(bytes(range(32))
-        )
-        self.uri = "https://acme-v02.api.letsencrypt.org/acme/acct/9"
-        self.server = "https://acme-v02.api.letsencrypt.org/directory"
-
-    def tearDown(self):
-        shutil.rmtree(self.root, ignore_errors=True)
-
-    def test_writes_jwk_and_registration_uri(self):
-        path = acme_account.write_certbot_account(
-            self.root, self.server, self.key, self.uri
-        )
-        with open(os.path.join(path, "private_key.json"), encoding="utf-8") as fh:
-            jwk = json.load(fh)
-        self.assertEqual(jwk["kty"], "EC")
-        self.assertEqual(jwk["crv"], "P-256")
-        self.assertIn("d", jwk)
-        with open(os.path.join(path, "regr.json"), encoding="utf-8") as fh:
-            regr = json.load(fh)
-        self.assertEqual(regr["uri"], self.uri)
-        with open(os.path.join(path, "meta.json"), encoding="utf-8") as fh:
-            meta = json.load(fh)
-        self.assertIn("creation_dt", meta)
-        self.assertEqual(meta["creation_host"], "dstack-ingress")
-        self.assertTrue(path.startswith(os.path.join(self.root, "accounts")))
-        self.assertEqual(os.stat(os.path.join(path, "private_key.json")).st_mode & 0o077, 0)
 
 
 class TestEnabled(unittest.TestCase):
@@ -173,7 +151,7 @@ class TestNewAccount(unittest.TestCase):
             if url.endswith("/new-acct"):
                 posts.append(1)
                 if len(posts) == 1:
-                    return 400, {}, b'urn:ietf:params:acme:error:badNonce'
+                    return 400, {}, b"urn:ietf:params:acme:error:badNonce"
                 return 201, {"Location": "https://acme.test/acct/1"}, b"{}"
             raise AssertionError(url)
 
@@ -183,72 +161,6 @@ class TestNewAccount(unittest.TestCase):
             )
         self.assertEqual(uri, "https://acme.test/acct/1")
         self.assertEqual(len(posts), 2)
-
-
-class TestEnsureCertbotAccount(unittest.TestCase):
-    def setUp(self):
-        self.root = tempfile.mkdtemp()
-        self.key = acme_account.derive_account_key(bytes(range(32)))
-        self.server = "https://acme.test/directory"
-
-    def tearDown(self):
-        shutil.rmtree(self.root, ignore_errors=True)
-
-    def test_skips_acme_when_the_derived_account_is_already_on_disk(self):
-        acme_account.write_certbot_account(
-            self.root, self.server, self.key, "https://acme.test/acct/1"
-        )
-        with mock.patch("acme_account.new_account") as new_account:
-            uri = acme_account.ensure_certbot_account(
-                self.root, self.server, self.key, email=""
-            )
-        new_account.assert_not_called()
-        self.assertEqual(uri, "https://acme.test/acct/1")
-
-    def test_removes_a_foreign_account_so_certbot_cannot_pick_it(self):
-        other = os.path.join(
-            self.root, "accounts", "acme.test", "directory", "deadbeef"
-        )
-        os.makedirs(other)
-        with open(os.path.join(other, "regr.json"), "w", encoding="utf-8") as fh:
-            fh.write("{}")
-        acme_account.write_certbot_account(
-            self.root, self.server, self.key, "https://acme.test/acct/1"
-        )
-        acme_account.ensure_certbot_account(
-            self.root, self.server, self.key, email=""
-        )
-        self.assertFalse(os.path.isdir(other))
-        self.assertTrue(
-            os.path.isdir(
-                os.path.join(
-                    self.root,
-                    "accounts",
-                    "acme.test",
-                    "directory",
-                    acme_account.certbot_account_id(self.key),
-                )
-            )
-        )
-
-    def test_keeps_an_account_still_named_by_a_renewal_conf(self):
-        other = os.path.join(
-            self.root, "accounts", "acme.test", "directory", "oldaccount"
-        )
-        os.makedirs(other)
-        with open(os.path.join(other, "regr.json"), "w", encoding="utf-8") as fh:
-            fh.write("{}")
-        renewal = os.path.join(self.root, "renewal")
-        os.makedirs(renewal)
-        with open(os.path.join(renewal, "example.com.conf"), "w", encoding="utf-8") as fh:
-            fh.write("account = oldaccount\n")
-        acme_account.write_certbot_account(
-            self.root, self.server, self.key, "https://acme.test/acct/1"
-        )
-        acme_account.ensure_certbot_account(
-            self.root, self.server, self.key, email="", renewal_dir=renewal
-        )
-        self.assertTrue(os.path.isdir(other))
 
 
 if __name__ == "__main__":
