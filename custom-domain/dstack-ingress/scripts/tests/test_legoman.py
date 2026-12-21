@@ -209,6 +209,10 @@ class LegomanProfileTest(unittest.TestCase):
         os.environ["TLS_KEY_TYPE"] = "P-256"
         self.assertEqual(legoman.key_type(), "EC256")
 
+    def test_deterministic_unset_stays_ec256(self):
+        os.environ["DETERMINISTIC_TLS_KEY"] = "true"
+        self.assertEqual(legoman.key_type(), "EC256")
+
     def test_dns01_delegation_uses_exec_raw(self):
         os.environ["CHALLENGE_TYPE"] = "dns-01"
         os.environ["DELEGATION_ZONE"] = "deleg.example.net"

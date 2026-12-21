@@ -42,7 +42,7 @@ DNS_SETUP_INTERVAL=${DNS_SETUP_INTERVAL:-15}
 DNS_SETUP_MODE=${DNS_SETUP_MODE:-wait}
 DETERMINISTIC_TLS_KEY=${DETERMINISTIC_TLS_KEY:-false}
 DETERMINISTIC_ACME_ACCOUNT=${DETERMINISTIC_ACME_ACCOUNT:-false}
-TLS_KEY_TYPE=${TLS_KEY_TYPE:-P-384}
+TLS_KEY_TYPE=${TLS_KEY_TYPE:-}
 
 # ACME account settings, normalised once for both modes. What you are
 # configuring is an ACME account, not a particular client -- which client
@@ -103,6 +103,13 @@ if ! DETERMINISTIC_TLS_KEY=$(sanitize_boolean "$DETERMINISTIC_TLS_KEY" "DETERMIN
 fi
 if ! DETERMINISTIC_ACME_ACCOUNT=$(sanitize_boolean "$DETERMINISTIC_ACME_ACCOUNT" "DETERMINISTIC_ACME_ACCOUNT"); then
     exit 1
+fi
+if [ -z "$TLS_KEY_TYPE" ]; then
+    if [ "$DETERMINISTIC_TLS_KEY" = "true" ]; then
+        TLS_KEY_TYPE=P-256
+    else
+        TLS_KEY_TYPE=P-384
+    fi
 fi
 if ! TLS_KEY_TYPE=$(sanitize_tls_key_type "$TLS_KEY_TYPE"); then
     exit 1

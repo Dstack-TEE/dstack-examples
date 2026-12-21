@@ -25,12 +25,18 @@ def enabled() -> bool:
 
 
 def tls_key_type() -> str:
-    """P-384 (v2) by default; P-256 (v1) for deployments that pinned the SPKI."""
-    raw = os.environ.get("TLS_KEY_TYPE", "P-384").strip()
-    key = raw.upper().replace("_", "-").replace("SECP", "").replace("R1", "")
-    if key in ("P-256", "P256", "EC256", "256"):
+    """P-256 (v1) when deterministic and unset, so upgrades keep a pinned SPKI.
+
+    Random (non-deterministic) keys default to P-384. Explicit TLS_KEY_TYPE
+    always wins.
+    """
+    raw = os.environ.get("TLS_KEY_TYPE", "").strip()
+    if not raw:
+        return "P-256" if enabled() else "P-384"
+    key = raw.upper().replace("_", "-")
+    if key in ("P-256", "P256", "EC256"):
         return "P-256"
-    if key in ("P-384", "P384", "EC384", "384", ""):
+    if key in ("P-384", "P384", "EC384"):
         return "P-384"
     raise ValueError(f"TLS_KEY_TYPE must be P-256 or P-384, not {raw!r}")
 
