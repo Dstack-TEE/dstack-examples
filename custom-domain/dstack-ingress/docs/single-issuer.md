@@ -1,8 +1,12 @@
 # Single issuer per app, then distribute the certificate
 
 Design for item #3 of Phala-Network/phala-cloud-monorepo#3545.
-Review this before any code. Do not implement until the owner closes the
-open questions at the end.
+Review this before any code.
+
+We do **not** modify lego (no patch, no fork, no upstream ask). One app id
+across many replicas is our product feature; lego's 409 fallback is left
+as-is. A race that reaches lego may spend one extra certificate slot. We
+make that case rare in our loop and tell the customer the residual risk.
 
 ## Problem
 
@@ -16,6 +20,10 @@ issuance cannot fit 6-day certs. `replaces` must be sent by the **same ACME
 account** that holds the cert (item #2), and a certificate can only be replaced
 once: a second `replaces` for that cert returns **409 `alreadyReplaced`**.
 
+lego (v5.3 through 5.10) on 409 clears `replaces` and re-orders
+(`acme/api/order.go`). That extra order spends a 5/7d slot. We do not change
+that. Official lego binaries only.
+
 Constraints that rule out the obvious stores:
 
 - Distribution must work **across regions**. Node-local volumes, the gateway's
@@ -24,7 +32,7 @@ Constraints that rule out the obvious stores:
   list "the certificates this account issued" and download the latest.
 
 Out of scope: a separate ACME challenge zone; several independent apps issuing
-the same identifier set.
+the same identifier set; patching or wrapping lego's order retry.
 
 ## Goal
 
@@ -33,63 +41,57 @@ the same identifier set.
          |                        |                        |
          +----- same app id, same KMS, same TLS key -------+
          |                        |                        |
-         |              at most one newOrder per cycle     |
+         |         usually one newOrder per cycle          |
+         |         (a race may spend one extra slot)       |
          |                        |                        |
          +----- every replica serves the same cert --------+
 ```
 
-Any replica may be the issuer. The others install that cert under the derived
-key. 409 on `replaces` is the lock: the loser fetches instead of ordering.
-That is the core. Fetch must not be limited to the public name, or GeoDNS
-deadlocks a region (below).
+Any replica may be the issuer. The others **fetch** that cert (public name
+and `CERT_FETCH_ENDPOINTS`) and install it under the derived key. We avoid
+calling lego until fetch and stagger say nobody else has a newer leaf.
 
 ## Prerequisites (already decided)
 
 | Flag | Why |
 |------|-----|
 | `DETERMINISTIC_TLS_KEY=true` | Same private key on every replica, so a fetched cert is installable. |
-| `DETERMINISTIC_ACME_ACCOUNT=true` | Same ACME account, so any replica can `replaces` and 409 is meaningful. |
+| `DETERMINISTIC_ACME_ACCOUNT=true` | Same ACME account, so `replaces` is the same account. |
 
 Without both, this design does not run: keep today's per-instance issuance.
 
-Item #5 (dns-01 → lego) and #6 (P-384 default) are later. This design is
-client-agnostic. The 409/`replaces` override is specified for lego because that
-is where the footgun lives (`acme/api/order.go` retries `alreadyReplaced` by
-clearing `replaces` and re-ordering). certbot 5.x does not send `replaces` at
-all; dns-01 cannot be the single-issuer client until #5.
-
-**Plan order (owner):** #5 (dns-01 → lego, including the 409 override), then
-#6 (P-384 / v2 derivation), then this loop (#3 implementation), then #4
-(`SET_ALIAS=false`). This document stays design-only until #5 and #6 land.
+**Plan order (owner):** #5 (dns-01 → official lego, no 409 patch), then #6
+(P-384 / v2 derivation), then this loop, then #4 (`SET_ALIAS=false`).
 
 ## How a replica gets a certificate
 
 On every pass, for each domain:
 
 ```
-1. If the local leaf is usable (see "due" and "install checks") and not due:
-   done.
-2. Fetch from every peer endpoint (see "Where to fetch"), with SNI = the
-   domain. Install the first leaf that passes the install checks and is
-   newer than the local leaf.
-3. If no cert yet (bootstrap): wait the jitter window, watching for an
-   in-flight challenge (see "Bootstrap"). Fetch again.
-4. Issue:
-     - If we have a previous matching leaf: newOrder with replaces=<that cert>.
-     - If we have none: newOrder without replaces (bootstrap only).
-5. On 409 alreadyReplaced: do not retry the order without replaces.
-   Fetch (step 2) with backoff until a matching newer leaf appears.
-   Escape: if fetch keeps failing and the local leaf is inside the hard
-   expiry floor, issue WITHOUT replaces (spends one slot; see "Escape").
-6. On success: install, serve. Other replicas will see it at step 2.
+1. If the local leaf is usable (install checks) and not due: done.
+2. Fetch from every peer endpoint (see "Where to fetch"), SNI = the domain.
+   Install the first leaf that passes the install checks and is newer than
+   the local leaf.
+3. If still no usable not-due leaf:
+   a. Bootstrap (no local leaf): wait the issuance-length jitter, watching
+      for a foreign in-flight challenge TXT (#1). Fetch again.
+   b. Renewal (local leaf is due): wait the per-instance stagger inside
+      the due/ARI window (hash of instance_id and domain). Fetch again.
+4. Only then order via lego:
+     - If we have a previous matching leaf: lego will send replaces.
+     - If we have none: new order (bootstrap).
+   If two replicas still reach this step, lego may 409 and re-order
+   without replaces: one extra certificate (see "Customer risk").
+5. Escape: if fetch keeps failing and the local leaf is inside the hard
+   expiry floor, order even without a successful fetch (see "Escape").
+6. On success: install, serve. Other replicas pick it up at step 2.
 ```
 
 ### Where to fetch (GeoDNS)
 
 The certificate is public: whoever issued it is terminating TLS with it.
 Handshaking **only the public name is not enough**. With GeoDNS or a
-per-region LB, a replica in region 2 never reaches a region-1 issuer. It
-gets 409 on `replaces` and then never sees the new leaf.
+per-region LB, a replica in region 2 never reaches a region-1 issuer.
 
 Fetch, in order, until one leaf passes the install checks:
 
@@ -103,7 +105,8 @@ explicitly. Cloud's compose helper (#7) fills it from the app's gateway
 target list when the app spans more than one suffix. Explicit operator
 value wins; the helper should still write it so a blank compose is not
 silent. An empty list means "public name only", which is enough for a
-single-region app and **wrong** for GeoDNS / per-region LB.
+single-region app and **wrong** for GeoDNS / per-region LB. Adding a node
+in a new region is a compose change (the list is part of the compose hash).
 
 Contract:
 
@@ -142,124 +145,156 @@ ARI suggested window. **"Due" is ARI first**, the way lego already does.
 Fallback when ARI is missing: two thirds into the lifetime (half if
 lifetime < 10 days), or `RENEW_DAYS_BEFORE`.
 
-Every replica holds the same cert, so they all become due together. That
-is fine: one issues with `replaces`, the rest 409 and fetch. **Do not add
-renewal jitter** to "save slots"; it does not, and it lengthens the window
-where some replicas still serve the old leaf.
+Every replica holds the same cert, so they all become due together. With
+no 409 override, that is dangerous if they all order. **Renewal stagger**
+spreads who may order (next section). A fetched cert that is already due
+is not installed as "current"; the replica continues into stagger / order.
 
-A fetched cert that is already due is not installed as "current"; the
-replica goes on to issue (with `replaces`) or wait on 409.
+### Renewal stagger (inside the due window)
 
-### 409 alreadyReplaced
+Once the leaf is due, do **not** order immediately. Delay:
 
-RFC 9773: the cert named in `replaces` already has a replacement.
-**Fetching is the only legal next step**, except the escape hatch below.
+```
+window_s = max(issuance_budget_s, 900)
+issuance_budget_s = max(DELEGATION_PROPAGATION_SECONDS, 120) + 180
+stagger_s = uint32(sha256(instance_id || "\0" || domain)[:4]) % window_s
+```
 
-lego today (v5.3.1 and 5.10.x): on `AlreadyReplacedError`,
-`OrderService.New` sets `orderReq.Replaces = ""` and retries. That spends
-the 5/7d budget. This design forbids that retry. Drive `newOrder`
-ourselves, or wrap that retry. `--ari-disable` is not an answer: we need
-`replaces` when we are the issuer.
+`issuance_budget_s` is a lower bound on one dns-01 issuance (propagation
+plus ACME). The window is at least 15 minutes so a winner can finish and
+become fetchable before the next replica's stagger expires.
 
-certbot: no `replaces` today, so it cannot be the issuer under this design.
+This is deterministic (same instance, same domain, same delay). It is not
+a lock. During the wait, keep fetching (step 2). If a newer matching leaf
+appears, install it and **do not order**.
+
+Take back the earlier "don't add renewal jitter" line: without a 409
+override, the stagger is what saves slots.
+
+### Bootstrap (no local leaf)
+
+Two replicas with no cert, both ordering, both succeed: two weekly slots
+gone (no 409; there is nothing to replace).
+
+Same `issuance_budget_s` window, same hash delay. Plus the in-flight
+signal from item #1: if `_acme-challenge` already has a TXT value that is
+not ours, someone else is proving the name — wait and fetch, do not order.
+Stale values from a crashed replica must not block forever: ignore a
+foreign value older than one window (TXT TTL is 60 s; treat "still present
+after one window" as stale and order). Our own value does not count as
+foreign.
+
+`DSTACK_INSTANCE_ID` is already in the environment.
 
 ### Escape: issuer died before anyone fetched
 
-If the winner issued, replaced the old cert, then died before any peer
-fetched, every `replaces` of the old leaf is 409, and nobody has the new
-leaf or even its ARI CertID (AKI + serial). Fetching every peer still
-fails. Without an escape, every replica serves until the old leaf expires.
+If the winner issued, then died before any peer fetched, fetch keeps
+failing. Without an escape, every replica serves until the old leaf
+expires.
 
 **Escape:** if fetch keeps failing and the local matching leaf is inside a
 hard floor of expiry — **24 hours**, or one quarter of the lifetime,
-whichever is smaller — issue **without** `replaces`. That spends one of
-the five weekly slots. Acceptable: the alternative is an expired cert on
-every replica.
+whichever is smaller — order anyway. That spends one of the five weekly
+slots. Acceptable: the alternative is an expired cert on every replica.
 
 Do not take this path while a matching newer leaf is still fetchable, or
 while the local leaf is outside the floor.
 
-### Bootstrap (no local leaf)
+### What we do *not* do on 409
 
-Two replicas with no cert, both calling newOrder without `replaces`, both
-succeed: two weekly slots gone, and Boulder will not 409 that.
+We do not wrap, patch, or configure lego to skip its `alreadyReplaced`
+retry. If our stagger and fetch failed to keep a second replica out of
+`lego run`, lego may issue one extra certificate. That is the residual
+risk, not a bug in this design.
 
-A 0–89 s jitter is **shorter than one issuance**. Delegated dns-01 sleeps
-120 s for propagation alone; the winner is not serving until after
-finalize and the haproxy reload. Two cold replicas 60 s apart will both
-order.
+## Customer risk
 
-1. **Jitter window must outlast a full issuance.** Use
-   `max(DELEGATION_PROPAGATION_SECONDS, 120) + 180` seconds as the window,
-   then
-   `jitter_s = uint16(sha256(instance_id || domain)[:2]) % window`.
-   One replica is systematically earlier. This is not a lock.
-2. **In-flight signal.** After item #1, challenge TXT values from several
-   replicas sit side by side at `_acme-challenge`. If we see a TXT value
-   that is not ours, someone else is proving the name: wait and fetch,
-   do not order. Stale values from a crashed replica must not block
-   forever: ignore a foreign value older than the jitter window (TXT
-   TTL is 60 s; treat "still present after one window" as stale and
-   order). Auth of our own value does not count as foreign.
+Under a race, **at most one extra certificate per race** (lego's one
+retry without `replaces`). We do not loop.
 
-`DSTACK_INSTANCE_ID` is already in the environment.
+**Expected rate.** Replicas only order after fetch misses and their
+stagger expires. A second replica orders in the same race only if it
+reaches `lego run` before the winner's leaf is fetchable on
+`CERT_FETCH_ENDPOINTS` or the public name — roughly, if two staggers
+fall within one `issuance_budget_s` (~5 minutes for delegated dns-01)
+*and* fetch cannot see the winner. With a ≥15 minute stagger window and
+working fetch endpoints, that should be uncommon. Bootstrap uses the
+same window plus the challenge-TXT signal.
+
+**Worst case against 5 per 7 days.** Short-lived certs need about 2–3
+issuances per week for the whole deployment. Each race can add one extra.
+If fetch is completely broken (empty `CERT_FETCH_ENDPOINTS` under GeoDNS,
+or every peer down) and N replicas all pass stagger without seeing each
+other, up to N issuances can land in one window. For **N ≥ 5** that can
+exhaust the week's budget in a single bad cycle. Operators of multi-region
+apps must set `CERT_FETCH_ENDPOINTS` (or let Cloud #7 fill it). That
+failure mode is configuration, not an expected steady state.
+
+Tell the customer this in product copy when we ship: shared account +
+fetch + stagger; a rare race costs one extra slot; GeoDNS without
+`CERT_FETCH_ENDPOINTS` is the dangerous case.
 
 ## Serving before we have a leaf
 
-Unchanged: dns-01 with no cert on disk issues (or, now, fetches) before
-haproxy starts. tls-alpn-01 already starts haproxy on a placeholder so the
-CA can complete the handshake. Fetch-from-443 only helps once **some**
-replica is serving the real leaf.
+Unchanged: dns-01 with no cert on disk fetches (or issues) before haproxy
+starts. tls-alpn-01 already starts haproxy on a placeholder so the CA can
+complete the handshake. Fetch-from-443 only helps once **some** replica is
+serving the real leaf.
 
 ## Failure modes
 
 | Situation | Behaviour |
 |-----------|-----------|
-| We are the only replica | Fetch fails, jitter expires, we issue, we serve. |
-| Peer already renewed, we still have the old leaf | We `replaces`; 409; we fetch from peer endpoints. |
+| We are the only replica | Fetch fails, stagger/jitter expires, we issue, we serve. |
+| Peer already renewed, we still have the old leaf | Fetch from peer endpoints; install if newer. |
 | Issuer was in another GeoDNS region | Public name misses; `CERT_FETCH_ENDPOINTS` hits that region's gateway. |
-| Issuer died after replaces, before anyone fetched | Fetch fails; once inside the hard floor, issue without replaces. |
-| Peer is issuing right now | Foreign challenge TXT: wait and fetch. Else jitter. |
+| Issuer died after issue, before anyone fetched | Fetch fails; once inside the hard floor, order again (one slot). |
+| Peer is issuing right now | Foreign challenge TXT or stagger: wait and fetch. |
+| Two replicas still order | lego may spend one extra slot. See "Customer risk". |
 | Public name does not reach any replica yet | Fetch fails. Bootstrap issue still works for dns-01. |
-| `SET_ALIAS=false` (item #4), customer LB is down | Fetch the gateways in `CERT_FETCH_ENDPOINTS`. Do not issue a second cert if we still have a matching leaf outside the hard floor. |
+| `SET_ALIAS=false` (item #4), customer LB is down | Fetch the gateways in `CERT_FETCH_ENDPOINTS`. Do not order a second cert if we still have a matching leaf outside the hard floor. |
 | Derived key and fetched leaf disagree | Ignore the fetch. Do not install. |
 | Fetched leaf is older than local | Ignore. Never downgrade. |
-
-## Client split (until #5)
-
-| Mode | Issuer | Fetcher |
-|------|--------|---------|
-| dns-01 (certbot) | Not until #5 (no `replaces`). Fetch-only is **not** "single issuer". | — |
-| tls-alpn-01 (lego) | Yes, once the 409 retry is overridden. | Yes. |
-
-The customer path is dns-01. Preferred implementation, when coding is
-allowed: one Python loop that drives orders, used by both modes once
-dns-01 is on lego, and never lets lego retry without `replaces`.
 
 ## Tests (when coding)
 
 - Fetch installs a handshake leaf iff every install check passes; rejects
   a different SPKI, a staging leaf on prod, a missing SAN, and an older
   `notAfter`.
-- 409 does not produce a second newOrder (mock ACME).
 - Fetch walks `CERT_FETCH_ENDPOINTS` before the public name.
+- Renewal stagger is a function of instance id and domain; window ≥
+  issuance budget and ≥ 900 s.
+- After stagger, a replica that can fetch a newer leaf does not order.
 - Bootstrap jitter is a function of instance id; window ≥ issuance time.
 - Foreign `_acme-challenge` TXT delays issue; a stale one does not.
-- Hard-floor escape issues without `replaces` only then.
+- Hard-floor escape orders only then.
 - A not-due matching local cert never issues.
-- lego is not invoked in a way that clears `replaces` after 409.
 - "Due" prefers a mocked ARI window over the 2/3 fallback.
+
+No test that lego's 409 path is suppressed: we do not suppress it.
 
 ## What this document is not
 
 - Item #4 (`SET_ALIAS=false`): the public name is the customer LB; fetch
   still needs `CERT_FETCH_ENDPOINTS` for the per-node gateways.
-- Item #5/#6: lego 5.10.3, `--key-type`, P-384 v2 derivation. The loop
-  must pass `--key-type` explicitly once the default becomes EC384.
+- Item #5/#6: official lego 5.10.3, `--key-type`, P-384 v2 derivation.
+  The loop must pass `--key-type` explicitly. No from-source lego build.
 - A lock service, a shared volume, or a Phala Cloud API for "give me the
-  cert".
+  cert" — see "Later", below.
+
+## Later (not this item)
+
+Coordinate "only one instance refreshes" through the **dstack gateway**
+(a lease, or a shared cert store the gateway provides) instead of anything
+in lego. Do not build that now.
+
+Caveat: on Phala Cloud each node runs its own standalone gateway, and the
+HAProxy direct path (Cloud #8) bypasses the gateway. Cross-region
+coordination through the gateway therefore needs its own design with the
+dstack/Cloud side.
 
 ## Closed questions (owner)
 
 1. Plan order: #5, then #6, then this implementation, then #4.
 2. `CERT_FETCH_ENDPOINTS`: operator **and** Cloud helper (#7). Format above.
+3. Do not modify lego. Residual extra issuance is a customer-facing risk.
