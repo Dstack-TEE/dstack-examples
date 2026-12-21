@@ -122,9 +122,9 @@ if grep -Fxq "$sibling_instance_id" "$tmp/ssh/auth_principals"; then
   echo 'sibling instance ID must not be an authorized principal' >&2
   exit 1
 fi
-grep -Fxq "TrustedUserCAKeys=$tmp/ssh/user_ca_keys" "$tmp/sshd-args"
-grep -Fxq "AuthorizedPrincipalsFile=$tmp/ssh/auth_principals" "$tmp/sshd-args"
-grep -Fxq "AuthorizedKeysFile=none" "$tmp/sshd-args"
+grep -Fxq 'TrustedUserCAKeys /etc/ssh/user_ca_keys' "$root/sshd_config"
+grep -Fxq 'AuthorizedPrincipalsFile /etc/ssh/auth_principals' "$root/sshd_config"
+grep -Fxq 'AuthorizedKeysFile none' "$root/sshd_config"
 grep -Fxq 'PasswordAuthentication no' "$root/sshd_config"
 if grep -q 'KexAlgorithms' "$root/sshd_config" "$tmp/sshd-args"; then
   echo 'OpenSSH default key exchange must remain enabled' >&2

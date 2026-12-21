@@ -7,3 +7,6 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM no
 Subsystem sftp internal-sftp
+TrustedUserCAKeys /etc/ssh/user_ca_keys
+AuthorizedPrincipalsFile /etc/ssh/auth_principals
+AuthorizedKeysFile none
