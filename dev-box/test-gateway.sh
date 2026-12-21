@@ -29,11 +29,11 @@ gw() { docker exec -i "$gateway" "$@"; }
 # Model a previous container killed before cleanup and a restart before the
 # CA is configured. Even this failed start must reconcile state.
 box bash -ec '
-  mkdir -p /etc/ssh/host-keys
+  mkdir -p /etc/ssh/host-keys /host/run
   ip -4 route add local default dev lo table 10222 proto 242
   ip -4 rule add priority 10222 protocol 242 iif lo from 127.0.0.1/32 ipproto tcp sport 2222 lookup 10222
   iptables -I INPUT -p tcp --dport 22 ! -i dstack-wg+ -m comment --comment dstack-ssh-ppv2 -j DROP
-  if /usr/local/bin/entrypoint 2>/tmp/no-ca.log; then exit 1; fi
+  if SSH_PROXY_PROTOCOL=true /usr/local/bin/entrypoint 2>/tmp/no-ca.log; then exit 1; fi
   grep -F "SSH_USER_CA_KEYS must contain" /tmp/no-ca.log
   if ip -4 rule show | grep "^10222:"; then exit 1; fi
   if ip -4 route show table all | grep "table 10222"; then exit 1; fi
@@ -117,7 +117,7 @@ with socketserver.UnixStreamServer('/var/run/dstack.sock', Guest) as server:
 PY
 docker exec -d "$guest" python3 /tmp/guest.py "$app"
 start_box() {
-  docker exec -d -e "SSH_USER_CA_KEYS=$ca" "$guest" bash -ec '
+  docker exec -d -e "SSH_USER_CA_KEYS=$ca" -e SSH_PROXY_PROTOCOL=true "$guest" bash -ec '
     echo $$ >/tmp/dev-box.pid
     exec /usr/local/bin/entrypoint >>/tmp/sshd.log 2>&1'
   # Wait for sshd readiness without spending authentication attempts.
@@ -170,23 +170,27 @@ if login 11 3122 /tmp/valid.pub; then exit 1; fi
 box grep -E 'drop connection .*192[.]0[.]2[.]11.*penalty' /tmp/sshd.log
 login 12 3122 /tmp/valid.pub
 
-# Force a peer-list unlink failure in this disposable filesystem. It must
-# not prevent teardown of any network state in the shared namespace.
-peers=/run/ssh-gateway/gateway-peers.txt
-box rm "$peers"
-box mkdir "$peers"
+# A second dev-box in the same network namespace must be refused by the host
+# lock before it reconciles. The first one's rule, route and filter, and its
+# logins, must be untouched.
+if box env SSH_USER_CA_KEYS="$ca" SSH_PROXY_PROTOCOL=true /usr/local/bin/entrypoint 2>"$work/second"; then exit 1; fi
+grep -F 'already runs SSH_PROXY_PROTOCOL mode' "$work/second"
+box ip -4 rule show | grep '^10222:'
+box ip -4 route show table 10222 | grep -F 'local default dev lo'
+box iptables -S INPUT | grep dstack-ssh-ppv2
+login 12 3122 /tmp/valid.pub
+
+# Stopping the supervisor removes every piece of network state.
 pid=$(box cat /tmp/dev-box.pid)
 box kill -TERM "$pid"
 box timeout 10 tail --pid="$pid" -f /dev/null
-box grep -F 'could not remove peer list' /tmp/sshd.log
-box rmdir "$peers"
 if box ip -4 rule show | grep '^10222:'; then exit 1; fi
 if box ip -4 route show table all | grep 'table 10222'; then exit 1; fi
 if box iptables -S INPUT | grep dstack-ssh-ppv2; then exit 1; fi
 box mv /tmp/sshd.log /tmp/first.log
 # An unrelated routing policy must not be changed or adopted on restart.
 box ip -4 rule add priority 10222 from 198.51.100.1/32 lookup main
-if box env SSH_USER_CA_KEYS="$ca" /usr/local/bin/entrypoint 2>"$work/conflict"; then exit 1; fi
+if box env SSH_USER_CA_KEYS="$ca" SSH_PROXY_PROTOCOL=true /usr/local/bin/entrypoint 2>"$work/conflict"; then exit 1; fi
 grep -F 'conflicting IPv4 policy rule' "$work/conflict"
 box ip -4 rule show | grep -F 'from 198.51.100.1 lookup main'
 box ip -4 rule del priority 10222 from 198.51.100.1/32 lookup main

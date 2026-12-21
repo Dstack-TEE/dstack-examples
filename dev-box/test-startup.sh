@@ -109,8 +109,7 @@ fi
 grep -Fxq 'TrustedUserCAKeys /etc/ssh/user_ca_keys' "$root/sshd_config"
 grep -Fxq 'AuthorizedPrincipalsFile /etc/ssh/auth_principals' "$root/sshd_config"
 grep -Fxq 'AuthorizedKeysFile none' "$root/sshd_config"
-grep -Fq 'AuthorizedKeysFile=none' "$root/entrypoint.sh"
-grep -Fxq 'ListenAddress 127.0.0.1' "$root/sshd_config"
+grep -Fxq 'Port 22' "$root/sshd_config"
 grep -Fxq 'PasswordAuthentication no' "$root/sshd_config"
 if grep -qi 'KexAlgorithms' "$root/sshd_config" "$root/entrypoint.sh"; then
   echo 'OpenSSH default key exchange must remain enabled' >&2
@@ -137,5 +136,86 @@ done
 [ ! -e "$tmp/ssh/authorized_keys" ]
 [ -f "$tmp/host-keys/ssh_host_ed25519_key" ]
 [ -d "$tmp/run" ]
+
+# Mode selection in the real entrypoint, with every command stubbed. Paths are
+# rewritten in a disposable copy; it never touches the host network or sshd.
+mkdir -p "$tmp/mode/bin" "$tmp/mode/host/run"
+mode=$tmp/mode
+sed \
+  -e "s|/usr/local/sbin/prepare-ssh|$mode/prepare-ssh|g" \
+  -e "s|/usr/sbin/sshd|$mode/bin/sshd|g" \
+  -e "s|/usr/bin/go-mmproxy|$mode/bin/go-mmproxy|g" \
+  -e "s|/host/run|$mode/host/run|g" \
+  "$root/entrypoint.sh" > "$mode/entrypoint.sh"
+chmod +x "$mode/entrypoint.sh"
+cat > "$mode/prepare-ssh" <<'STUB'
+#!/bin/sh
+echo prepare-ssh >> "$TEST_CALLS"
+STUB
+for name in sshd go-mmproxy ip iptables flock; do
+  cat > "$mode/bin/$name" <<STUB
+#!/bin/sh
+{ printf '%s' '$name'; printf ' %s' "\$@"; echo; } >> "\$TEST_CALLS"
+case "$name:\$*" in
+  ip:*'-j rule show'*|ip:*'-j route show'*) echo '[]' ;;
+  iptables:*' -C '*) exit 1 ;;
+esac
+STUB
+done
+cat > "$mode/bin/wg" <<'STUB'
+#!/bin/sh
+echo wg >> "$TEST_CALLS"
+echo "$TEST_WG_INTERFACES"
+STUB
+# In proxy mode sshd outlives the proxy stub, so both are logged before the
+# supervisor reports the first exit and tears the other down.
+cat >> "$mode/bin/sshd" <<'STUB'
+case "$*" in *2222*) sleep 1 ;; esac
+STUB
+chmod +x "$mode/prepare-ssh" "$mode/bin/"*
+# Bash 5.1+ (wait -p) runs the real script; pick it from PATH, not /bin/bash.
+run_mode() {
+  : > "$mode/calls"
+  env PATH="$mode/bin:$PATH" TEST_CALLS="$mode/calls" TEST_WG_INTERFACES="${TEST_WG_INTERFACES:-}" \
+    SSH_PROXY_PROTOCOL="$1" bash "$mode/entrypoint.sh" >"$mode/out" 2>&1
+}
+
+# Default: exactly plain sshd on port 22 and no network commands.
+for value in '' false; do
+  run_mode "$value"
+  [ "$(cat "$mode/calls")" = "$(printf 'prepare-ssh\nsshd -D -e')" ] || {
+    echo "default mode (SSH_PROXY_PROTOCOL='$value') must only run prepare-ssh and sshd -D -e" >&2
+        exit 1
+  }
+done
+if run_mode yes; then
+  echo 'invalid SSH_PROXY_PROTOCOL value was accepted' >&2
+  exit 1
+fi
+[ ! -s "$mode/calls" ] || { echo 'invalid SSH_PROXY_PROTOCOL value ran commands' >&2; exit 1; }
+
+# Opt-in without a dstack WireGuard interface fails clearly before any change.
+if TEST_WG_INTERFACES=eth0 run_mode true; then
+  echo 'proxy mode started without a dstack-wg interface' >&2
+  exit 1
+fi
+grep -Fq 'needs a dstack WireGuard interface' "$mode/out"
+if grep -Eq '^(ip -4 (route|rule) add|iptables .* -I |sshd|go-mmproxy)' "$mode/calls"; then
+  echo 'proxy mode changed state without a dstack-wg interface' >&2
+  exit 1
+fi
+
+# Opt-in with an interface: backend on loopback only, proxy on port 22, the
+# firewall filter installed, and a host-side lock file. The stubs exit at
+# once, which the supervisor reports as a failure; only the calls matter.
+TEST_WG_INTERFACES='dstack-wg0' run_mode true || true
+grep -Fxq 'sshd -D -e -p 2222 -o ListenAddress=127.0.0.1' "$mode/calls"
+grep -Eq '^go-mmproxy -l 0\.0\.0\.0:22 -4 127\.0\.0\.1:2222 ' "$mode/calls"
+grep -Eq '^iptables .* -I INPUT 1 .*dstack-wg\+' "$mode/calls"
+if grep -q 'allowed-subnets' "$mode/calls"; then
+  echo 'proxy mode must not restrict peers in go-mmproxy' >&2
+  exit 1
+fi
+[ -e "$mode/host/run/dev-box-ssh-gateway.lock" ]
 
 echo 'dev-box certificate-only startup checks passed'
