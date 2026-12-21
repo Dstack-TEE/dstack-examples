@@ -38,6 +38,11 @@ def main():
         help="set_txt: add this value without deleting others",
     )
     parser.add_argument(
+        "--all",
+        action="store_true",
+        help="unset_txt: delete every TXT at the name",
+    )
+    parser.add_argument(
         "--with-caa",
         action="store_true",
         help="set_alias: the name also carries a CAA record",
@@ -104,7 +109,15 @@ def main():
                 sys.exit(1)
 
         elif args.action == "unset_txt":
-            success = provider.unset_txt_record(args.domain, content=args.content)
+            if bool(args.content) == bool(args.all):
+                print(
+                    "Error: unset_txt requires exactly one of --content or --all",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            success = provider.unset_txt_record(
+                args.domain, content=None if args.all else args.content
+            )
             if not success:
                 print(f"Failed to unset TXT record for {args.domain}", file=sys.stderr)
                 sys.exit(1)

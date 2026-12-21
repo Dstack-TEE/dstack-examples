@@ -16,6 +16,10 @@
 # runs it as either:  acme-dns-alias-hook.sh auth  |  acme-dns-alias-hook.sh cleanup
 set -euo pipefail
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=functions.sh
+source "${HERE}/functions.sh"
+
 action="${1:-}"
 
 zone="${DELEGATION_ZONE:-}"
@@ -49,7 +53,8 @@ case "$action" in
         # attempts. At 30s Let's Encrypt's multi-perspective check fails with
         # "During secondary validation: Incorrect TXT record found". The dns-01
         # plugin path waits 120s for the same reason.
-        sleep "${DELEGATION_PROPAGATION_SECONDS:-120}"
+        prop="$(sanitize_nonnegative_integer "${DELEGATION_PROPAGATION_SECONDS:-120}" DELEGATION_PROPAGATION_SECONDS)"
+        sleep "$prop"
         # Route53/Namecheap add is read-modify-write. A concurrent replica can
         # drop our value after we wrote it. Re-read at the *end* of the wait so
         # a later overwrite is visible; re-add once if missing.
@@ -60,7 +65,12 @@ case "$action" in
             # while our value was missing would otherwise fail secondary
             # validation the same way a 30s first wait did. Default to the
             # same propagation wait as the first write.
-            sleep "${DELEGATION_RECHECK_SECONDS:-${DELEGATION_PROPAGATION_SECONDS:-120}}"
+            if [ -n "${DELEGATION_RECHECK_SECONDS:-}" ]; then
+                recheck="$(sanitize_nonnegative_integer "$DELEGATION_RECHECK_SECONDS" DELEGATION_RECHECK_SECONDS)"
+            else
+                recheck="$prop"
+            fi
+            sleep "$recheck"
             if ! dnsman.py has_txt --domain "$record" --content="$CERTBOT_VALIDATION"; then
                 echo "acme-dns-alias-hook: challenge TXT still missing after re-add" >&2
                 exit 1

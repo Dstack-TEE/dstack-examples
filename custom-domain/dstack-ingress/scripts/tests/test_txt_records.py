@@ -294,7 +294,49 @@ class TestAliasHook(unittest.TestCase):
         self._run("auth")
         logged = self._logged()
         self.assertEqual(logged.count("set_txt "), 2, logged)
+        self.assertEqual(logged.count("--add"), 2, logged)
         self.assertEqual(logged.count("has_txt "), 2, logged)
+
+    def test_auth_fails_if_value_still_missing_after_readd(self):
+        stub = os.path.join(self.dir, "dnsman.py")
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                f"open({self.log!r}, 'a').write(' '.join(sys.argv[1:]) + chr(10))\n"
+                "sys.exit(1 if sys.argv[1] == 'has_txt' else 0)\n"
+            )
+        os.chmod(stub, stat.S_IRWXU)
+        result = subprocess.run(
+            [HOOK, "auth"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        logged = self._logged()
+        self.assertEqual(logged.count("set_txt "), 2, logged)
+        self.assertEqual(logged.count("has_txt "), 2, logged)
+
+    def test_auth_rejects_a_bad_recheck_wait(self):
+        self.env["DELEGATION_RECHECK_SECONDS"] = "nope"
+        stub = os.path.join(self.dir, "dnsman.py")
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                f"open({self.log!r}, 'a').write(' '.join(sys.argv[1:]) + chr(10))\n"
+                "sys.exit(1 if sys.argv[1] == 'has_txt' else 0)\n"
+            )
+        os.chmod(stub, stat.S_IRWXU)
+        result = subprocess.run(
+            [HOOK, "auth"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("DELEGATION_RECHECK_SECONDS", result.stderr)
 
 
 if __name__ == "__main__":
