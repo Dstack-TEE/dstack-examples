@@ -336,7 +336,7 @@ class CertLoopTest(unittest.TestCase):
         os.makedirs(bin_dir, exist_ok=True)
 
         record_log = os.path.join(self.root, "record.log")
-        for tool in ("certman.py", "legoman.py"):
+        for tool in ("legoman.py",):
             path = os.path.join(bin_dir, tool)
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("#!/bin/sh\nexit 10\n")

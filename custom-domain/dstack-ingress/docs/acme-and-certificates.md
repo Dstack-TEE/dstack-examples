@@ -4,10 +4,10 @@
 
 Set `ACME_PROFILE=shortlived` to request Let's Encrypt's 6-day (160-hour) short-lived certificates (other profiles such as `tlsserver` for 45-day or `classic` are also supported):
 
-- **Default strictness**: `ACME_PROFILE=<name>` is fail-closed (`--required-profile` on certbot, `--profile` on lego) so a deployment never silently falls back to 90-day certificates. Use `ACME_PROFILE=preferred:<name>` (e.g. `preferred:shortlived`) if you want fallback when testing against a CA without profile support.
+- **Default strictness**: `ACME_PROFILE=<name>` is fail-closed (`--profile` on lego) so a deployment never silently falls back to 90-day certificates. Use `ACME_PROFILE=preferred:<name>` (e.g. `preferred:shortlived`) if you want fallback when testing against a CA without profile support.
 - **Automatic upgrade from 90-day certificates**: When `ACME_PROFILE=shortlived` is enabled against an existing volume holding a certificate with lifetime `> 10 days`, the container immediately re-issues it on the next pass rather than waiting ~60 days. Under `preferred:shortlived`, a serial-based marker prevents repeated replacement loops if the CA fell back to a longer-lived certificate.
 - **Defaults & guards**: Unset `RENEW_INTERVAL` defaults to `21600` (6 hours) instead of 12 hours. Setting `RENEW_DAYS_BEFORE >= 5` with `shortlived` is rejected at startup so renewals do not loop on every pass.
-- **Rate limits & multi-replica warning**: Let's Encrypt enforces a limit of **5 certificates per exact set of identifiers per 7 days**. A single instance renews every ~3.3 days (~2.1/week), which fits comfortably; however, `certbot` (`dns-01`) does not yet send ARI `replaces` to exempt renewals. Running multiple independent replicas sharing the same domain without a shared `cert-data` volume, or redeploying frequently without persisting `/etc/letsencrypt`, can hit that 5/7d limit.
+- **Rate limits & multi-replica warning**: Let's Encrypt enforces a limit of **5 certificates per exact set of identifiers per 7 days**. A single instance renews every ~3.3 days (~2.1/week), which fits comfortably. lego sends ARI `replaces` on renewal; Boulder still counts those issuances. Running multiple independent replicas sharing the same domain without a shared `cert-data` volume, or redeploying frequently without persisting `/etc/letsencrypt`, can hit that 5/7d limit.
 - **Client compatibility**: `shortlived` (and `tlsserver`) certificates omit the deprecated Subject Common Name (CN) and omit CRL/OCSP revocation URLs; modern TLS clients validate against SANs and accept short-lived certificates without revocation pointers.
 - **dns-01 client**: lego (same binary as tls-alpn-01), with `--key-type` always set. Delegation uses `--dns exec` and `EXEC_MODE=RAW` so the hook writes `_acme-challenge.<domain>.<DELEGATION_ZONE>`. CNAME following is left on so lego checks the delegated zone, not the served CNAME. Existing certbot accounts and live lineages are imported on first start so CAA `accounturi` and current certificates survive. Namecheap challenge issuance uses lego's auto-detected client IP (no override); `NAMECHEAP_CLIENT_IP` still applies to our dnsman.py alias/TXT/CAA writes.
 
@@ -43,7 +43,7 @@ If you opt into dstack 0.6 `requirements.health_check`, add a Compose `healthche
 
 It also does not stay private. The ACME account document is published as attestation evidence at `/evidences/acme-account.json`, so an address set here is readable by anyone who fetches the evidence endpoint. Leave it unset unless you specifically want a contact on the account.
 
-Under the hood the two clients differ: lego simply omits the flag, while certbot needs `--register-unsafely-without-email` — its "unsafely" naming predates Let's Encrypt dropping expiry mail, and the container passes it for you.
+lego omits the contact flag when `ACME_EMAIL` is unset.
 
 ## Shared ACME Account (derived from the app key)
 
@@ -68,4 +68,4 @@ Set `DETERMINISTIC_TLS_KEY=true` to derive a P-256 TLS key per domain from the d
 
 The SPKI stays the same only as long as the app ID and the KMS do. It changes when the app is deployed under a new app ID, when it moves to a different KMS, or when it runs without a KMS (the local key provider ties keys to the host). There is no rotation: if the key has to be replaced, so do the pins. The derived key is not covered by the agent's signature chain; bind it to the app through the attested evidence instead.
 
-In `dns-01` mode certbot cannot keep a lineage for a key it did not generate, so these certificates live under `/etc/letsencrypt/deterministic/` and are renewed by the container at the same point certbot would (two thirds into the lifetime, or half for lifetimes under 10 days, or `RENEW_DAYS_BEFORE`), without ARI. In `tls-alpn-01` mode lego renews them on its normal schedule.
+In both challenge modes lego renews derived-key certificates on its normal schedule (ARI, then `--renew-days` / the usual remaining-lifetime window). The CSR and key live under `$LEGO_PATH/deterministic/`.
