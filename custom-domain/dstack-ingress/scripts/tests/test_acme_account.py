@@ -76,6 +76,10 @@ class TestCertbotAccountFiles(unittest.TestCase):
         with open(os.path.join(path, "regr.json"), encoding="utf-8") as fh:
             regr = json.load(fh)
         self.assertEqual(regr["uri"], self.uri)
+        with open(os.path.join(path, "meta.json"), encoding="utf-8") as fh:
+            meta = json.load(fh)
+        self.assertIn("creation_dt", meta)
+        self.assertEqual(meta["creation_host"], "dstack-ingress")
         self.assertTrue(path.startswith(os.path.join(self.root, "accounts")))
         self.assertEqual(os.stat(os.path.join(path, "private_key.json")).st_mode & 0o077, 0)
 

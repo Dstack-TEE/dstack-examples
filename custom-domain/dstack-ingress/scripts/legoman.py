@@ -150,14 +150,16 @@ def _common_flags(email: str) -> List[str]:
     return flags
 
 
-def _run(cmd: List[str], timeout: int = RUN_TIMEOUT) -> Tuple[int, str]:
+def _run(cmd: List[str], timeout: int = RUN_TIMEOUT, stdin: str = "") -> Tuple[int, str]:
     masked = [
         arg if not (i > 0 and cmd[i - 1] in ("--email", "-m")) else "<email>"
         for i, arg in enumerate(cmd)
     ]
     print(f"Executing: {' '.join(masked)}", flush=True)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, input=stdin or None
+        )
     except subprocess.TimeoutExpired:
         print(f"lego timed out after {timeout}s", file=sys.stderr)
         return 124, ""
@@ -236,6 +238,7 @@ def _register_derived(email: str) -> int:
         + recover_flags
         + ["--private-key", pem, "--key-type", "EC256"],
         timeout=REGISTER_TIMEOUT,
+        stdin="y\n",
     )
     if code == 0 and os.path.isfile(account_file(email)):
         print("✓ ACME account registered")
