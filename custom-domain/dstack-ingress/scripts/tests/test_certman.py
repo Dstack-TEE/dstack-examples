@@ -171,6 +171,7 @@ class EnvTestCase(unittest.TestCase):
         "ACME_DIRECTORY_URL",
         "ACME_PROFILE",
         "DETERMINISTIC_TLS_KEY",
+        "DETERMINISTIC_ACME_ACCOUNT",
         "DSTACK_CERT_STATE_DIR",
     )
 
@@ -633,6 +634,21 @@ class DerivedAccountTest(unittest.TestCase):
         self.assertEqual(ensure.call_args.args[1], certman.acme_server())
         self.assertIs(ensure.call_args.args[2], key)
         self.assertEqual(ensure.call_args.args[3], "ops@example.com")
+
+    def test_certonly_passes_the_derived_account_id(self):
+        path = "/etc/letsencrypt/accounts/example/directory/derivedid/regr.json"
+        with mock.patch("certman.account_file", return_value=path):
+            cmd = _command_manager()._build_certbot_command(
+                "certonly", "a.example.com", ""
+            )
+        self.assertEqual(cmd[cmd.index("--account") + 1], "derivedid")
+
+        os.environ["DELEGATION_ZONE"] = "deleg.example.net"
+        with mock.patch("certman.account_file", return_value=path):
+            cmd = _command_manager()._build_certbot_command(
+                "certonly", "a.example.com", ""
+            )
+        self.assertEqual(cmd[cmd.index("--account") + 1], "derivedid")
 
 
 class NoDuplicateDefinitionsTest(unittest.TestCase):
