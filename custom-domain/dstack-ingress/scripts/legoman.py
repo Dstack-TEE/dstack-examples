@@ -21,7 +21,9 @@ flags moved from global to per-command, and the account document renamed
 URI -- before the first certificate exists, so the CAA record can be printed
 with `accounturi` up front.
 
-The dns-01 path still runs certbot via certman.py; nothing here touches it.
+dns-01 also runs here: native lego providers, or `--dns exec` with EXEC_MODE=RAW
+when DELEGATION_ZONE is set. --key-type is always passed (lego 5.9+ defaults
+to EC384).
 """
 
 import argparse
@@ -139,8 +141,52 @@ def _renewed_marker(domain: str) -> str:
     return os.path.join(LEGO_PATH, f".renewed-{domain}")
 
 
+def key_type() -> str:
+    """Certificate key type. lego 5.9+ defaults to EC384; pass this always."""
+    return os.environ.get("TLS_KEY_TYPE", "EC256")
+
+
+def apply_dns_credentials() -> None:
+    """Copy ingress credential names to the ones lego's providers read."""
+    mapping = (
+        ("CLOUDFLARE_API_TOKEN", "CF_DNS_API_TOKEN"),
+        ("LINODE_API_TOKEN", "LINODE_TOKEN"),
+        ("NAMECHEAP_USERNAME", "NAMECHEAP_API_USER"),
+        ("AWS_ROLE_ARN", "AWS_ASSUME_ROLE_ARN"),
+    )
+    for src, dst in mapping:
+        value = os.environ.get(src)
+        if value and dst not in os.environ:
+            os.environ[dst] = value
+
+
+def _dns_flags() -> List[str]:
+    if os.environ.get("DELEGATION_ZONE", "").strip():
+        os.environ["EXEC_MODE"] = "RAW"
+        os.environ.setdefault("EXEC_PATH", "/scripts/acme-dns-alias-hook.sh")
+        return ["--dns", "exec"]
+    provider = (os.environ.get("DNS_PROVIDER") or "").lower()
+    names = {
+        "cloudflare": "cloudflare",
+        "route53": "route53",
+        "linode": "linode",
+        "namecheap": "namecheap",
+    }
+    if provider not in names:
+        raise ValueError(f"unsupported DNS_PROVIDER for lego: {provider!r}")
+    return ["--dns", names[provider]]
+
+
 def _common_flags(email: str) -> List[str]:
-    flags = ["--path", LEGO_PATH, "--server", acme_server(), "--accept-tos"]
+    flags = [
+        "--path",
+        LEGO_PATH,
+        "--server",
+        acme_server(),
+        "--accept-tos",
+        "--key-type",
+        key_type(),
+    ]
     # The ACME contact address is optional (RFC 8555 §7.3), and Let's Encrypt
     # stopped sending expiry notifications in 2025, so it buys little. It is
     # also published: the account document is served as evidence, so an address
@@ -236,7 +282,7 @@ def _register_derived(email: str) -> int:
     code, output = _run(
         [LEGO_BIN, "accounts", "recover"]
         + recover_flags
-        + ["--private-key", pem, "--key-type", "EC256"],
+        + ["--private-key", pem],
         timeout=REGISTER_TIMEOUT,
         stdin="y\n",
     )
@@ -251,6 +297,9 @@ def _register_derived(email: str) -> int:
 
 
 def _challenge_flags() -> List[str]:
+    if os.environ.get("CHALLENGE_TYPE", "tls-alpn-01") == "dns-01":
+        apply_dns_credentials()
+        return _dns_flags()
     address = os.environ.get("TLSALPN_ADDRESS", "127.0.0.1")
     port = os.environ.get("TLSALPN_PORT", "9443")
     return ["--tls", "--tls.address", f"{address}:{port}"]
@@ -258,7 +307,8 @@ def _challenge_flags() -> List[str]:
 
 def run_cert(domain: str, email: str) -> int:
     """`lego run` both obtains and renews, deciding by remaining lifetime."""
-    if domain.startswith("*."):
+    challenge = os.environ.get("CHALLENGE_TYPE", "tls-alpn-01")
+    if challenge == "tls-alpn-01" and domain.startswith("*."):
         print(
             f"Error: cannot issue a wildcard certificate for {domain} with tls-alpn-01. "
             f"RFC 8737 forbids it; use CHALLENGE_TYPE=dns-01 for wildcards.",
@@ -333,7 +383,10 @@ def run_cert(domain: str, email: str) -> int:
     if renew_days:
         cmd += ["--renew-days", renew_days]
 
-    print(f"{'Renewing' if certificate_exists(domain) else 'Obtaining'} certificate for {domain} via tls-alpn-01")
+    print(
+        f"{'Renewing' if certificate_exists(domain) else 'Obtaining'} "
+        f"certificate for {domain} via {challenge}"
+    )
     code, output = _run(cmd)
     if code != 0:
         print(f"✗ lego failed for {domain} (exit code {code})", file=sys.stderr)

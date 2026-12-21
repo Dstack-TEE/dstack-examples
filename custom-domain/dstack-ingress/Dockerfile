@@ -34,12 +34,11 @@ RUN --mount=type=bind,source=pinned-packages.txt,target=/tmp/pinned-packages.txt
         mini-httpd && \
         rm -rf /var/lib/apt/lists/* /var/log/* /var/cache/ldconfig/aux-cache
 
-# lego, for the tls-alpn-01 challenge. certbot cannot do tls-alpn-01: its
-# standalone plugin is HTTP-01 only and the acme library removed the challenge
-# in 4.2.0. Pinned by checksum so the build stays reproducible; bump both the
-# version and the digest together.
-ARG LEGO_VERSION=5.3.1
-ARG LEGO_SHA256=b3c71b122ee1947eacfe0b809b955647f6377239fe4bfc49f73b1a091ae1252a
+# lego, for dns-01 and tls-alpn-01. Pinned by checksum so the build stays
+# reproducible; bump both the version and the digest together. --key-type is
+# passed explicitly: v5.9.0 changed the default to EC384.
+ARG LEGO_VERSION=5.10.3
+ARG LEGO_SHA256=7cc659e72831edb002a772269b8c23eddb258f620ab2b3406bda52ea3223aa24
 RUN set -eu; \
     url="https://github.com/go-acme/lego/releases/download/v${LEGO_VERSION}/lego_v${LEGO_VERSION}_linux_amd64.tar.gz"; \
     curl -fsSL -o /tmp/lego.tar.gz "$url"; \

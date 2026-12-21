@@ -1,0 +1,22 @@
+--- a/acme/api/order.go
++++ b/acme/api/order.go
+@@ -59,16 +59,9 @@ func (o *OrderService) New(ctx context.Context, domains []string, opts *OrderOpt
+ 		if !ok {
+ 			return acme.ExtendedOrder{}, err
+ 		}
+-
+-		// If the Server rejects the request because the identified certificate has already been marked as replaced,
+-		// it MUST return an HTTP 409 (Conflict) with a problem document of type "alreadyReplaced" (see Section 7.4).
+-		// https://www.rfc-editor.org/info/rfc9773/#section-5
+-		orderReq.Replaces = ""
+-
+-		resp, err = o.core.post(ctx, o.core.GetDirectory().NewOrderURL, orderReq, &order)
+-		if err != nil {
+-			return acme.ExtendedOrder{}, err
+-		}
++		// dstack-ingress: do not re-order without replaces. Another replica
++		// already renewed; fetch that certificate instead of spending the 5/7d budget.
++		return acme.ExtendedOrder{}, err
+ 	}
+ 
+ 	// The server MUST return an error if it cannot fulfill the request as specified,
