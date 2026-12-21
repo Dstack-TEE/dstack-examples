@@ -57,6 +57,7 @@ class LegomanProfileTest(unittest.TestCase):
         "ACME_STAGING",
         "ACME_DIRECTORY_URL",
         "DETERMINISTIC_TLS_KEY",
+        "DETERMINISTIC_ACME_ACCOUNT",
         "DSTACK_CERT_STATE_DIR",
     )
 
@@ -146,7 +147,23 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertEqual(failure["exit_code"], acme_common.EXIT_RATE_LIMITED)
         self.assertIsNotNone(failure["retry_after"])
 
+    def test_register_without_the_flag_uses_lego_register(self):
+        cmds = []
+
+        def fake_run(cmd, **kw):
+            cmds.append(cmd)
+            os.makedirs(os.path.dirname(legoman.account_file("")), exist_ok=True)
+            with open(legoman.account_file(""), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            return 0, ""
+
+        with unittest.mock.patch("legoman._run", side_effect=fake_run):
+            rc = legoman.register("")
+        self.assertEqual(rc, legoman.EXIT_CHANGED)
+        self.assertEqual(cmds[0][1:3], ["accounts", "register"])
+
     def test_register_recovers_the_derived_account_key(self):
+        os.environ["DETERMINISTIC_ACME_ACCOUNT"] = "true"
         key = ec.generate_private_key(ec.SECP256R1())
         cmds = []
 

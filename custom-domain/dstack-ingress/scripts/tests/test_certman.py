@@ -612,6 +612,16 @@ class ErrorClassificationTest(EnvTestCase):
 
 
 class DerivedAccountTest(unittest.TestCase):
+    def setUp(self):
+        self._saved = os.environ.get("DETERMINISTIC_ACME_ACCOUNT")
+        os.environ["DETERMINISTIC_ACME_ACCOUNT"] = "true"
+
+    def tearDown(self):
+        if self._saved is None:
+            os.environ.pop("DETERMINISTIC_ACME_ACCOUNT", None)
+        else:
+            os.environ["DETERMINISTIC_ACME_ACCOUNT"] = self._saved
+
     def test_register_uses_the_derived_account_key(self):
         mgr = object.__new__(certman.CertManager)
         key = object()

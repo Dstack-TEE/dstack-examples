@@ -46,12 +46,20 @@ Under the hood the two clients differ: lego simply omits the flag, while certbot
 
 ## Shared ACME Account (derived from the app key)
 
-The ACME account key is derived from dstack `/GetKey` with path `acme/account`
-(mapped secp256k1 → P-256, the same construction as deterministic TLS keys).
-`purpose` is not part of GetKey's derivation and is not used to separate keys.
-Every instance of the same app therefore shares one ACME account, so any
-replica can renew with ARI `replaces`. A leftover account from an older image
-(random key) is replaced; CAA `accounturi` is rewritten on the next pass.
+Set `DETERMINISTIC_ACME_ACCOUNT=true` to derive the ACME account key from
+dstack `/GetKey` with path `acme/account` (mapped secp256k1 → P-256, the same
+construction as deterministic TLS keys). `purpose` is not part of GetKey's
+derivation and is not used to separate keys. Default is `false`: upgrades keep
+the existing random account.
+
+When on, every instance of the same app shares one ACME account, so any replica
+can renew with ARI `replaces`. Switching on for a deployment that already has a
+random account is a **new ACME account** and costs **one fresh issuance per
+domain** (the old account cannot `replaces` onto the new one).
+
+CAA `accounturi` is rewritten only when `SET_CAA=true`. If you pinned CAA by
+hand (`SET_CAA=false`), update that record to the new account URI before the
+next issuance or the CA will refuse with CAA-forbids.
 
 ## Deterministic TLS Keys (SPKI Pinning)
 

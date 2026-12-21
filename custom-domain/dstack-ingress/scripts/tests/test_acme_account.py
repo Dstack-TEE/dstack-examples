@@ -80,6 +80,25 @@ class TestCertbotAccountFiles(unittest.TestCase):
         self.assertEqual(os.stat(os.path.join(path, "private_key.json")).st_mode & 0o077, 0)
 
 
+class TestEnabled(unittest.TestCase):
+    def setUp(self):
+        self._saved = os.environ.get("DETERMINISTIC_ACME_ACCOUNT")
+
+    def tearDown(self):
+        if self._saved is None:
+            os.environ.pop("DETERMINISTIC_ACME_ACCOUNT", None)
+        else:
+            os.environ["DETERMINISTIC_ACME_ACCOUNT"] = self._saved
+
+    def test_off_by_default(self):
+        os.environ.pop("DETERMINISTIC_ACME_ACCOUNT", None)
+        self.assertFalse(acme_account.enabled())
+
+    def test_on_when_set_true(self):
+        os.environ["DETERMINISTIC_ACME_ACCOUNT"] = "true"
+        self.assertTrue(acme_account.enabled())
+
+
 class TestNewAccount(unittest.TestCase):
     def test_posts_newaccount_signed_with_the_derived_key(self):
         key = acme_account.derive_account_key(bytes(range(32)))
@@ -113,6 +132,53 @@ class TestNewAccount(unittest.TestCase):
         payload = json.loads(acme_account._b64url_decode(posts[0]["payload"]))
         self.assertTrue(payload["termsOfServiceAgreed"])
         self.assertNotIn("contact", payload)
+
+    def test_returns_existing_account_on_http_200(self):
+        key = acme_account.derive_account_key(bytes(range(32)))
+
+        def fake_http(method, url, data=None, headers=None):
+            if url.endswith("/directory"):
+                return 200, {}, json.dumps({
+                    "newNonce": "https://acme.test/nonce",
+                    "newAccount": "https://acme.test/new-acct",
+                }).encode()
+            if url.endswith("/nonce"):
+                return 204, {"Replay-Nonce": "n1"}, b""
+            if url.endswith("/new-acct"):
+                return 200, {"Location": "https://acme.test/acct/already"}, b"{}"
+            raise AssertionError(url)
+
+        with mock.patch("acme_account._http", fake_http):
+            uri = acme_account.new_account(
+                "https://acme.test/directory", key, email=""
+            )
+        self.assertEqual(uri, "https://acme.test/acct/already")
+
+    def test_retries_on_badnonce(self):
+        key = acme_account.derive_account_key(bytes(range(32)))
+        posts = []
+
+        def fake_http(method, url, data=None, headers=None):
+            if url.endswith("/directory"):
+                return 200, {}, json.dumps({
+                    "newNonce": "https://acme.test/nonce",
+                    "newAccount": "https://acme.test/new-acct",
+                }).encode()
+            if url.endswith("/nonce"):
+                return 204, {"Replay-Nonce": f"n{len(posts)+1}"}, b""
+            if url.endswith("/new-acct"):
+                posts.append(1)
+                if len(posts) == 1:
+                    return 400, {}, b'urn:ietf:params:acme:error:badNonce'
+                return 201, {"Location": "https://acme.test/acct/1"}, b"{}"
+            raise AssertionError(url)
+
+        with mock.patch("acme_account._http", fake_http):
+            uri = acme_account.new_account(
+                "https://acme.test/directory", key, email=""
+            )
+        self.assertEqual(uri, "https://acme.test/acct/1")
+        self.assertEqual(len(posts), 2)
 
 
 class TestEnsureCertbotAccount(unittest.TestCase):
@@ -160,6 +226,25 @@ class TestEnsureCertbotAccount(unittest.TestCase):
                 )
             )
         )
+
+    def test_keeps_an_account_still_named_by_a_renewal_conf(self):
+        other = os.path.join(
+            self.root, "accounts", "acme.test", "directory", "oldaccount"
+        )
+        os.makedirs(other)
+        with open(os.path.join(other, "regr.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        renewal = os.path.join(self.root, "renewal")
+        os.makedirs(renewal)
+        with open(os.path.join(renewal, "example.com.conf"), "w", encoding="utf-8") as fh:
+            fh.write("account = oldaccount\n")
+        acme_account.write_certbot_account(
+            self.root, self.server, self.key, "https://acme.test/acct/1"
+        )
+        acme_account.ensure_certbot_account(
+            self.root, self.server, self.key, email="", renewal_dir=renewal
+        )
+        self.assertTrue(os.path.isdir(other))
 
 
 if __name__ == "__main__":
