@@ -38,7 +38,7 @@ volumes:
 
 ## Certificate policy
 
-The dev box reads the app and instance IDs in one `/Info` response from the guest agent. IDs are 40 lowercase hexadecimal characters without a `0x` prefix. Startup requires a valid `app_id`. If `instance_id` is absent or an empty string (for example, with `no_instance_id`), startup logs `no instance ID; accepting app-scoped certificates only`. Any other invalid value, including `null`, stops startup.
+The dev box reads the app and instance IDs in one `/Info` response from the guest agent. IDs are 40 lowercase hexadecimal characters without a `0x` prefix. Startup requires a valid `app_id`. If `instance_id` is absent or an empty string (for example, with `no_instance_id`), startup logs `no instance ID; accepting app-scoped certificates only`. Any other invalid value stops startup.
 
 `sshd` accepts only current OpenSSH user certificates signed by a configured CA. The certificate must list either the app ID or, when available, this CVM's instance ID. Prefer the instance ID to limit access to one CVM. An app-ID certificate works across all instances of that app that trust the signing CA.
 

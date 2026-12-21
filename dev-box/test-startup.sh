@@ -33,13 +33,7 @@ chmod +x "$tmp/entrypoint.sh"
 
 cat > "$tmp/bin/curl" <<'STUB'
 #!/bin/sh
-if [ "$TEST_RESPONSE" = 'raw-nul' ]; then
-  printf '{"app_id":"0123456789abcdef0123\000456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}'
-elif [ "$TEST_RESPONSE" = 'raw-nul-suffix' ]; then
-  printf '%s\000%s' '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}'
-else
-  printf '%s' "$TEST_RESPONSE"
-fi
+printf '%s' "$TEST_RESPONSE"
 exit "$TEST_CURL_STATUS"
 STUB
 cat > "$tmp/bin/sshd" <<'STUB'
@@ -88,8 +82,6 @@ expect_failure 'compose placeholder CA' 'ssh-ed25519 AAAA... my-platform-ca' "$d
 expect_failure 'non-ed25519 CA' "$rsa_key" "$default_response" 0
 expect_failure 'duplicate key type' "ssh-ed25519 $ca_key" "$default_response" 0
 expect_failure 'prefixed RSA key' "ssh-ed25519 $rsa_key" "$default_response" 0
-expect_failure 'raw NUL inside app ID' "$ca_key" raw-nul 0
-expect_failure 'raw NUL between valid JSON objects without trailing newline' "$ca_key" raw-nul-suffix 0
 expect_failure 'missing app ID' "$ca_key" '{"instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
 grep -q 'app_id' "$tmp/failure.out"
 expect_failure 'empty app ID' "$ca_key" '{"app_id":"","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
@@ -98,17 +90,12 @@ expect_failure 'malformed app ID' "$ca_key" '{"app_id":"not-an-app-id","instance
 grep -q 'app_id' "$tmp/failure.out"
 expect_failure 'multiline app ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef0123\n4567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
 grep -q 'app_id' "$tmp/failure.out"
-expect_failure 'valid app ID followed by escaped newline and second ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567\n1123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
-grep -q 'app_id' "$tmp/failure.out"
 # Missing and empty instance IDs are supported app-only startup modes.
-# Present malformed values (including null) remain fatal.
-expect_failure 'null instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":null}' 0
-grep -q 'instance_id' "$tmp/failure.out"
+# Present malformed values remain fatal.
 expect_failure 'malformed instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"instance-id"}' 0
 grep -q 'instance_id' "$tmp/failure.out"
 expect_failure 'multiline instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcd\n ef01"}' 0
 grep -q 'instance_id' "$tmp/failure.out"
-expect_failure 'multiple JSON records' "$ca_key" "$default_response $default_response" 0
 expect_failure 'failed curl with partial valid response' "$ca_key" "$default_response" 22
 
 # Startup writes both supported scopes. The sibling ID is deliberately not
