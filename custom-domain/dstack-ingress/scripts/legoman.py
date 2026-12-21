@@ -27,8 +27,10 @@ to EC384).
 """
 
 import argparse
+import glob
 import json
 import os
+import shutil
 import subprocess
 import sys
 from typing import List, Optional, Tuple
@@ -234,10 +236,83 @@ def _fallback_marker_path(domain: str) -> str:
     return os.path.join(LEGO_PATH, f".profile-fallback-{safe_domain_key(domain)}")
 
 
+def certbot_lineage_domain(name: str) -> str:
+    if name.startswith("_wildcard."):
+        return "*." + name[len("_wildcard."):]
+    return name
+
+
+def import_certbot_lineages(live_dir: str = "/etc/letsencrypt/live") -> int:
+    """Copy certbot live certs into lego's store so the first pass is a renewal."""
+    if not os.path.isdir(live_dir):
+        return 0
+    try:
+        names = os.listdir(live_dir)
+    except OSError:
+        return 0
+    imported = 0
+    os.makedirs(os.path.join(LEGO_PATH, "certificates"), exist_ok=True)
+    for name in names:
+        src_crt = os.path.join(live_dir, name, "fullchain.pem")
+        src_key = os.path.join(live_dir, name, "privkey.pem")
+        if not (os.path.isfile(src_crt) and os.path.isfile(src_key)):
+            continue
+        domain = certbot_lineage_domain(name)
+        dst_crt, dst_key = cert_paths(domain)
+        if os.path.isfile(dst_crt) and os.path.isfile(dst_key):
+            continue
+        shutil.copyfile(src_crt, dst_crt)
+        shutil.copyfile(src_key, dst_key)
+        os.chmod(dst_key, 0o600)
+        print(f"Imported certbot lineage {name} -> {domain}")
+        imported += 1
+    return imported
+
+
+def import_certbot_account(email: str) -> bool:
+    """Recover a certbot account key into lego so CAA accounturi stays valid."""
+    if os.path.isfile(account_file(email)):
+        return False
+    parsed = urlparse(acme_server())
+    pattern = os.path.join(
+        "/etc/letsencrypt/accounts",
+        parsed.netloc + parsed.path,
+        "*",
+        "private_key.json",
+    )
+    try:
+        matches = sorted(glob.glob(pattern))
+    except OSError:
+        return False
+    if not matches:
+        return False
+    try:
+        with open(matches[0], encoding="utf-8") as fh:
+            jwk = json.load(fh)
+        pem_path = os.path.join(LEGO_PATH, ".imported-certbot-account.key")
+        deterministic_key.write_file(pem_path, acme_account.pem_from_jwk(jwk))
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"Warning: could not import certbot account: {exc}", file=sys.stderr)
+        return False
+    recover_flags = _common_flags(email)
+    if not email:
+        recover_flags += ["--account-id", NO_EMAIL_ACCOUNT]
+    code, _ = _run(
+        [LEGO_BIN, "accounts", "recover"] + recover_flags + ["--private-key", pem_path],
+        timeout=REGISTER_TIMEOUT,
+        stdin="y\n",
+    )
+    return code == 0 and os.path.isfile(account_file(email))
+
+
 def register(email: str) -> int:
     """Create the ACME account without issuing anything."""
+    import_certbot_lineages()
     if acme_account.enabled():
         return _register_derived(email)
+    if import_certbot_account(email):
+        print("Imported certbot ACME account into lego")
+        return EXIT_CHANGED
     if os.path.isfile(account_file(email)):
         print("ACME account already exists")
         return EXIT_UNCHANGED
@@ -308,6 +383,8 @@ def _challenge_flags() -> List[str]:
 def run_cert(domain: str, email: str) -> int:
     """`lego run` both obtains and renews, deciding by remaining lifetime."""
     challenge = os.environ.get("CHALLENGE_TYPE", "tls-alpn-01")
+    if challenge == "dns-01":
+        import_certbot_lineages()
     if challenge == "tls-alpn-01" and domain.startswith("*."):
         print(
             f"Error: cannot issue a wildcard certificate for {domain} with tls-alpn-01. "

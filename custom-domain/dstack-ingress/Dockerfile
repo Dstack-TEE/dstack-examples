@@ -57,10 +57,10 @@ RUN mkdir -p \
     /var/lib/haproxy \
     /evidences
 
-# Install the complete Python runtime during the image build.  Runtime
-# installation from PyPI would leave certbot (which handles TLS private keys)
-# outside the measured image.  Keep versions explicit; update this list only
-# together with a new image build and digest.
+# Install the complete Python runtime during the image build. Runtime
+# installation from PyPI would leave DNS and ACME helpers outside the measured
+# image. Keep versions explicit; update this list only together with a new
+# image build and digest.
 # Normalize the mode so the image digest does not depend on the checkout umask.
 COPY --chmod=644 requirements.txt /tmp/requirements.txt
 ENV PYTHONDONTWRITEBYTECODE=1 \

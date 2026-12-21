@@ -13,6 +13,8 @@ import unittest
 from urllib.parse import parse_qs, urlparse
 from unittest import mock
 
+from cryptography.hazmat.primitives import serialization
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import acme_account  # noqa: E402
@@ -32,6 +34,15 @@ class TestDeriveAccountKey(unittest.TestCase):
             a.private_numbers().private_value, tls.private_numbers().private_value
         )
         self.assertEqual(a.curve.name, "secp256r1")
+
+    def test_jwk_roundtrip_to_pem(self):
+        key = acme_account.derive_account_key(bytes(range(32)))
+        pem = acme_account.pem_from_jwk(acme_account.private_jwk(key))
+        loaded = serialization.load_pem_private_key(pem, password=None)
+        self.assertEqual(
+            loaded.private_numbers().private_value,
+            key.private_numbers().private_value,
+        )
 
     def test_getkey_uses_a_dedicated_path(self):
         payload = json.dumps({"key": bytes(range(32)).hex()}).encode()

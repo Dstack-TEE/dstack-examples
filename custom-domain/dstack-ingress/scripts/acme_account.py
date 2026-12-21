@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric import ec, rsa, utils
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from deterministic_key import DSTACK_SOCKET, P256_ORDER, write_file
@@ -84,6 +84,37 @@ def private_jwk(key: ec.EllipticCurvePrivateKey) -> Dict[str, str]:
         "y": _b64url_uint(public.y),
         "d": _b64url_uint(numbers.private_value),
     }
+
+
+def pem_from_jwk(jwk: dict) -> bytes:
+    """Serialize a certbot account JWK as PKCS#8 PEM for lego recover."""
+    kty = jwk.get("kty")
+    if kty == "EC":
+        d = int.from_bytes(_b64url_decode(jwk["d"]), "big")
+        curve = {"P-256": ec.SECP256R1(), "P-384": ec.SECP384R1()}.get(jwk.get("crv"))
+        if curve is None:
+            raise ValueError(f"unsupported EC curve {jwk.get('crv')!r}")
+        key = ec.derive_private_key(d, curve)
+        return key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    if kty == "RSA":
+        def n(field, length=None):
+            raw = _b64url_decode(jwk[field])
+            return int.from_bytes(raw, "big")
+
+        public = rsa.RSAPublicNumbers(n("e"), n("n"))
+        key = rsa.RSAPrivateNumbers(
+            n("p"), n("q"), n("d"), n("dp"), n("dq"), n("qi"), public
+        ).private_key()
+        return key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    raise ValueError(f"unsupported JWK kty {kty!r}")
 
 
 def certbot_account_id(key: ec.EllipticCurvePrivateKey) -> str:
