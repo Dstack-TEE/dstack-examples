@@ -26,7 +26,8 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
         tcpdump tmux util-linux vim docker-cli docker-compose && \
     # Clamp newly created accounts' last-change day to the snapshot day.
     # Day zero would force a password change at the next login.
-    awk -F: 'BEGIN { OFS=":" } $3 > 20792 { $3=20792 } { print }' /etc/shadow > /tmp/shadow && \
+    snapshot_day=$(( $(date -ud "${DEBIAN_SNAPSHOT%%T*}" +%s) / 86400 )) && \
+    awk -F: -v day="$snapshot_day" 'BEGIN { OFS=":" } $3 > day { $3=day } { print }' /etc/shadow > /tmp/shadow && \
     cat /tmp/shadow > /etc/shadow && \
     rm -f /etc/shadow- /etc/gshadow- /etc/passwd- /etc/group- && \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/* \
