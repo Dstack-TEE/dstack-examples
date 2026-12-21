@@ -372,10 +372,11 @@ class DNSProvider(ABC):
     def unset_records(self, name: str, record_type: RecordType) -> bool:
         """Delete every record of one type at a name.
 
-        Used to clean up an ACME challenge, and to clear a record type before
-        publishing a different one at the same name -- the set_* helpers only
-        look at the type they are about to write, so a leftover CNAME would
-        otherwise block an A record and vice versa.
+        Used to clear a record type before publishing a different one at the
+        same name -- the set_* helpers only look at the type they are about to
+        write, so a leftover CNAME would otherwise block an A record and vice
+        versa. ACME challenge cleanup must not use this: it has to delete only
+        its own TXT value.
 
         Args:
             name: The record name

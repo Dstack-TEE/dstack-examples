@@ -106,21 +106,33 @@ class TestAdditiveChallengeTxt(unittest.TestCase):
 
 def namecheap_provider(hosts):
     provider = NamecheapDNSProvider.__new__(NamecheapDNSProvider)
-    written = {}
+    zone = {"hosts": [dict(h) for h in hosts], "written": None}
+
+    def get_hosts(sld, tld):
+        return [dict(h) for h in zone["hosts"]], "FWD"
 
     def set_dns(sld, tld, records, email_type):
-        written["records"] = records
+        zone["hosts"] = [dict(h) for h in records]
+        zone["written"] = records
         return True
 
     provider._get_domain_info = lambda name: ("example", "com")
-    provider._get_hosts = lambda sld, tld: (list(hosts), "FWD")
+    provider._get_hosts = get_hosts
     provider._set_dns_records = set_dns
-    return provider, written
+    return provider, zone
+
+
+def _txt_addresses(records, name):
+    return [
+        h["Address"]
+        for h in records
+        if h.get("Type") == "TXT" and h.get("Name") == name
+    ]
 
 
 class TestNamecheapTxtOwnValue(unittest.TestCase):
     def test_create_txt_keeps_another_replicas_value(self):
-        provider, written = namecheap_provider(
+        provider, zone = namecheap_provider(
             [
                 {
                     "Name": "_acme-challenge",
@@ -138,14 +150,66 @@ class TestNamecheapTxtOwnValue(unittest.TestCase):
             content=OURS,
         )
         self.assertTrue(provider.create_dns_record(record))
-        txt = [
-            h["Address"]
-            for h in written["records"]
-            if h.get("Type") == "TXT" and h.get("Name") == "_acme-challenge"
-        ]
-        self.assertCountEqual(txt, [THEIRS, OURS])
+        self.assertCountEqual(
+            _txt_addresses(zone["written"], "_acme-challenge"), [THEIRS, OURS]
+        )
         self.assertTrue(
-            any(h.get("Type") == "A" and h.get("Name") == "@" for h in written["records"])
+            any(h.get("Type") == "A" and h.get("Name") == "@" for h in zone["written"])
+        )
+
+    def test_cleanup_deletes_only_our_value(self):
+        provider, zone = namecheap_provider(
+            [
+                {
+                    "Name": "_acme-challenge",
+                    "Type": "TXT",
+                    "Address": THEIRS,
+                    "TTL": "60",
+                },
+                {
+                    "Name": "_acme-challenge",
+                    "Type": "TXT",
+                    "Address": OURS,
+                    "TTL": "60",
+                },
+                {"Name": "@", "Type": "A", "Address": "1.2.3.4", "TTL": "60"},
+            ]
+        )
+        self.assertTrue(
+            provider.unset_txt_record(
+                "_acme-challenge.example.com", content=OURS
+            )
+        )
+        self.assertEqual(
+            _txt_addresses(zone["written"], "_acme-challenge"), [THEIRS]
+        )
+        self.assertTrue(
+            any(h.get("Type") == "A" and h.get("Name") == "@" for h in zone["written"])
+        )
+
+    def test_app_address_replace_still_leaves_one_value(self):
+        provider, zone = namecheap_provider(
+            [
+                {
+                    "Name": "_dstack-app-address",
+                    "Type": "TXT",
+                    "Address": "old-app:443",
+                    "TTL": "60",
+                },
+                {"Name": "@", "Type": "A", "Address": "1.2.3.4", "TTL": "60"},
+            ]
+        )
+        self.assertTrue(
+            provider.set_txt_record(
+                "_dstack-app-address.example.com", "new-app:443"
+            )
+        )
+        self.assertEqual(
+            _txt_addresses(zone["written"], "_dstack-app-address"),
+            ["new-app:443"],
+        )
+        self.assertTrue(
+            any(h.get("Type") == "A" and h.get("Name") == "@" for h in zone["written"])
         )
 
 
