@@ -33,7 +33,7 @@ Settings are validated at startup. Any invalid value stops the container with an
 | `ACME_DIRECTORY_URL` | | ACME directory URL of a test server such as Pebble (takes precedence over `ACME_STAGING`; CAA records always name `letsencrypt.org`) |
 | `RENEW_INTERVAL` | `43200` (`21600` for `shortlived`) | Seconds between successful certificate checks per domain. Failed domains back off independently by error class (`rate_limited`, `config_error`, `acme_transient`, `transient`) |
 | `RENEW_DAYS_BEFORE` | client default | Days of remaining lifetime that trigger renewal (passed to lego as `--renew-days`). Must be `< 5` when `ACME_PROFILE=shortlived` |
-| `DETERMINISTIC_TLS_KEY` | `false` | Derive a stable TLS key per domain from the dstack KMS for SPKI pinning. Default curve is P-384 (v2). See [ACME & Certificates](acme-and-certificates.md#deterministic-tls-keys-spki-pinning) |
+| `DETERMINISTIC_TLS_KEY` | `false` | Derive a stable TLS key per domain from the dstack KMS for SPKI pinning. Unset `TLS_KEY_TYPE` keeps v1 P-256. See [ACME & Certificates](acme-and-certificates.md#deterministic-tls-keys-spki-pinning) |
 | `TLS_KEY_TYPE` | `P-384` if `DETERMINISTIC_TLS_KEY` is false; `P-256` if true and unset | `P-384` (v2) or `P-256` (v1). Unset + `DETERMINISTIC_TLS_KEY=true` stays v1 so a pinned SPKI does not change on upgrade. New deterministic deployments should set `TLS_KEY_TYPE=P-384`. Random keys default to P-384 (nothing pins them). Passed to lego as `--key-type`. |
 | `DETERMINISTIC_ACME_ACCOUNT` | `false` | Derive the ACME account key from the app key so every replica shares one account. See [ACME & Certificates](acme-and-certificates.md#shared-acme-account-derived-from-the-app-key) |
 

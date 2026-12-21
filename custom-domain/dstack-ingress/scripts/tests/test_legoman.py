@@ -173,6 +173,7 @@ class LegomanProfileTest(unittest.TestCase):
             rc = legoman.register("")
         self.assertEqual(rc, legoman.EXIT_CHANGED)
         self.assertEqual(cmds[0][1:3], ["accounts", "register"])
+        self.assertEqual(cmds[0][cmds[0].index("--key-type") + 1], "EC256")
 
     def test_register_recovers_the_derived_account_key(self):
         # lego v5.10.3 CreateRecoverFlags has no --accept-tos. recover still
@@ -203,7 +204,7 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertIn(legoman.NO_EMAIL_ACCOUNT, cmds[0])
         self.assertEqual(stdins, ["y\n"])
         self.assertIn("--key-type", cmds[0])
-        self.assertEqual(cmds[0][cmds[0].index("--key-type") + 1], "EC384")
+        self.assertEqual(cmds[0][cmds[0].index("--key-type") + 1], "EC256")
 
     def test_p256_selects_lego_ec256(self):
         os.environ["TLS_KEY_TYPE"] = "P-256"

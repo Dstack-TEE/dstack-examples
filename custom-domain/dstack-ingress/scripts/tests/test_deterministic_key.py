@@ -63,5 +63,6 @@ def test_explicit_p384_is_v2():
 
 
 def test_random_keys_default_to_p384():
-    _, typ = _with_env()
+    key, typ = _with_env()
     assert typ == "P-384"
+    assert key.curve.name == "secp384r1"
