@@ -56,7 +56,11 @@ case "$action" in
         if ! dnsman.py has_txt --domain "$record" --content="$CERTBOT_VALIDATION"; then
             echo "acme-dns-alias-hook: challenge TXT missing after wait; writing again" >&2
             dnsman.py set_txt --add --domain "$record" --content="$CERTBOT_VALIDATION"
-            sleep "${DELEGATION_RECHECK_SECONDS:-30}"
+            # Must outlast the 60s TXT TTL: a resolver that cached the RRset
+            # while our value was missing would otherwise fail secondary
+            # validation the same way a 30s first wait did. Default to the
+            # same propagation wait as the first write.
+            sleep "${DELEGATION_RECHECK_SECONDS:-${DELEGATION_PROPAGATION_SECONDS:-120}}"
             if ! dnsman.py has_txt --domain "$record" --content="$CERTBOT_VALIDATION"; then
                 echo "acme-dns-alias-hook: challenge TXT still missing after re-add" >&2
                 exit 1
