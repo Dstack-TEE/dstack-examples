@@ -1,5 +1,5 @@
 #!/bin/bash
-# dns01.sh - certificates via certbot and a DNS provider API.
+# dns01.sh - certificates via lego and a DNS provider API.
 #
 # entrypoint.sh validates the shared settings and then execs this file. There is
 # no shared orchestration above it and no interface it has to implement -- this
@@ -38,15 +38,17 @@ if [ "${DSTACK_LIB_ONLY:-false}" != "true" ]; then
 fi
 
 # ACME_EMAIL / ACME_STAGING are normalised by entrypoint.sh and exported. The
-# contact address is optional; certman.py asks for a contactless account when
-# none is given.
+# contact address is optional.
 
-cert_fullchain_path() { echo "$(certman.py cert-dir --domain "$1")/fullchain.pem"; }
-cert_privkey_path()   { echo "$(certman.py cert-dir --domain "$1")/privkey.pem"; }
-# certman.py decides which ACME server is in use (ACME_STAGING,
-# ACME_DIRECTORY_URL), and so where its account lives.
-acme_account_file()   { certman.py account-file; }
-acme_account_uri()    { jq -j '.uri' "$(acme_account_file)"; }
+LEGO_BIN=${LEGO_BIN:-/usr/local/bin/lego}
+LEGO_PATH=${LEGO_PATH:-/etc/letsencrypt/lego}
+CHALLENGE_TYPE=${CHALLENGE_TYPE:-dns-01}
+export LEGO_BIN LEGO_PATH CHALLENGE_TYPE
+
+cert_fullchain_path() { echo "${LEGO_PATH}/certificates/${1}.crt"; }
+cert_privkey_path()   { echo "${LEGO_PATH}/certificates/${1}.key"; }
+acme_account_file()   { legoman.py account-file ${ACME_EMAIL:+--email "$ACME_EMAIL"}; }
+acme_account_uri()    { legoman.py account-uri ${ACME_EMAIL:+--email "$ACME_EMAIL"}; }
 
 setup_py_env() {
     if [ ! -d /opt/app-venv ]; then
@@ -60,51 +62,11 @@ setup_py_env() {
 
     # Dependencies are installed and measured in the image at build time.
     # Never resolve or execute code from PyPI while the CVM is starting.
-    if ! /opt/app-venv/bin/python -c 'import certbot, requests, boto3, botocore'; then
+    if ! /opt/app-venv/bin/python -c 'import requests, boto3, botocore'; then
         echo "error: measured Python environment is incomplete" >&2
         return 1
     fi
-
-    ln -sf /opt/app-venv/bin/certbot /usr/local/bin/certbot
     echo 'source /opt/app-venv/bin/activate' > /etc/profile.d/app-venv.sh
-}
-
-setup_certbot_env() {
-    # Ensure the virtual environment is active for certbot configuration
-    # shellcheck disable=SC1091
-    source /opt/app-venv/bin/activate
-
-    if [ "${DNS_PROVIDER}" = "route53" ]; then
-      mkdir -p /root/.aws
-
-      cat <<EOF >/root/.aws/config
-[profile certbot]
-role_arn=${AWS_ROLE_ARN}
-source_profile=certbot-source
-region=${AWS_REGION:-us-east-1}
-EOF
-
-      rm -f /root/.aws/credentials
-      (
-        umask 077
-        cat <<EOF >/root/.aws/credentials
-[certbot-source]
-aws_access_key_id=${AWS_ACCESS_KEY_ID}
-aws_secret_access_key=${AWS_SECRET_ACCESS_KEY}
-EOF
-      )
-
-      unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
-      export AWS_PROFILE=certbot
-    fi
-
-    # Use the unified certbot manager to install plugins and setup credentials
-    echo "Installing DNS plugins and setting up credentials"
-    certman.py setup
-    if [ $? -ne 0 ]; then
-        echo "Error: Failed to setup certbot environment"
-        exit 1
-    fi
 }
 
 set_alias_record() {
@@ -259,7 +221,7 @@ check_caa() {
 process_domain() {
     local domain="$1" caa=0 rc=0
 
-    certman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"} || rc=$?
+    legoman.py register ${ACME_EMAIL:+--email "$ACME_EMAIL"} || rc=$?
     if [ "$rc" -ne 0 ]; then
         echo "Error: could not register the ACME account" >&2
         acme_common.py record-error --domain "$domain" --code "$rc" --reason "could not register ACME account" || true
@@ -333,9 +295,8 @@ process_domain() {
 
 issue_certificate() {
     source /opt/app-venv/bin/activate
-    # The contact address is optional; certman.py asks for a contactless
-    # account when none is given.
-    certman.py auto --domain "$1" ${ACME_EMAIL:+--email "$ACME_EMAIL"}
+    # The contact address is optional; legoman.py omits it when none is given.
+    legoman.py auto --domain "$1" ${ACME_EMAIL:+--email "$ACME_EMAIL"}
 }
 
 if [ "${DSTACK_LIB_ONLY:-false}" = "true" ]; then
@@ -343,7 +304,6 @@ if [ "${DSTACK_LIB_ONLY:-false}" = "true" ]; then
 fi
 
 setup_py_env
-setup_certbot_env
 load_dstack_identity
 
 have_any_cert() {

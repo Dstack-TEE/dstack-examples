@@ -8,6 +8,8 @@ deletes another replica's in-flight challenge, so validation fails.
 Run: python3 scripts/tests/test_txt_records.py
 """
 
+import base64
+import hashlib
 import os
 import shutil
 import stat
@@ -220,8 +222,16 @@ class TestNamecheapTxtOwnValue(unittest.TestCase):
         )
 
 
+KEY_AUTH = "token.thumbprint"
+DNS01_TXT = (
+    base64.urlsafe_b64encode(hashlib.sha256(KEY_AUTH.encode()).digest())
+    .rstrip(b"=")
+    .decode()
+)
+
+
 class TestAliasHook(unittest.TestCase):
-    """The certbot hook must pass our value in and not ask to replace the set."""
+    """The lego exec hook must add/delete only our dns-01 value."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -238,8 +248,6 @@ class TestAliasHook(unittest.TestCase):
             **os.environ,
             "PATH": self.dir + os.pathsep + os.environ.get("PATH", ""),
             "DELEGATION_ZONE": "deleg.example.net",
-            "CERTBOT_DOMAIN": "app.example.com",
-            "CERTBOT_VALIDATION": OURS,
             "DELEGATION_PROPAGATION_SECONDS": "0",
             "DELEGATION_RECHECK_SECONDS": "0",
         }
@@ -249,7 +257,7 @@ class TestAliasHook(unittest.TestCase):
 
     def _run(self, action):
         return subprocess.run(
-            [HOOK, action],
+            [HOOK, action, "--", "app.example.com", "token", KEY_AUTH],
             env=self.env,
             check=True,
             capture_output=True,
@@ -260,12 +268,12 @@ class TestAliasHook(unittest.TestCase):
         with open(self.log, encoding="utf-8") as fh:
             return fh.read()
 
-    def test_auth_adds_our_value_without_replacing_the_set(self):
-        self._run("auth")
+    def test_present_adds_our_value_without_replacing_the_set(self):
+        self._run("present")
         logged = self._logged()
         self.assertIn("set_txt", logged)
         self.assertIn("--add", logged)
-        self.assertIn(OURS, logged)
+        self.assertIn(DNS01_TXT, logged)
         self.assertIn(
             "_acme-challenge.app.example.com.deleg.example.net", logged
         )
@@ -274,10 +282,10 @@ class TestAliasHook(unittest.TestCase):
         self._run("cleanup")
         logged = self._logged()
         self.assertTrue(logged.startswith("unset_txt "), logged)
-        self.assertIn(OURS, logged)
+        self.assertIn(DNS01_TXT, logged)
         self.assertIn("--content=", logged)
 
-    def test_auth_readds_if_the_value_is_missing_after_wait(self):
+    def test_present_readds_if_the_value_is_missing_after_wait(self):
         stub = os.path.join(self.dir, "dnsman.py")
         state = os.path.join(self.dir, "has_txt.count")
         with open(stub, "w", encoding="utf-8") as fh:
@@ -291,13 +299,13 @@ class TestAliasHook(unittest.TestCase):
                 "    sys.exit(0 if n else 1)\n"
             )
         os.chmod(stub, stat.S_IRWXU)
-        self._run("auth")
+        self._run("present")
         logged = self._logged()
         self.assertEqual(logged.count("set_txt "), 2, logged)
         self.assertEqual(logged.count("--add"), 2, logged)
         self.assertEqual(logged.count("has_txt "), 2, logged)
 
-    def test_auth_fails_if_value_still_missing_after_readd(self):
+    def test_present_fails_if_value_still_missing_after_readd(self):
         stub = os.path.join(self.dir, "dnsman.py")
         with open(stub, "w", encoding="utf-8") as fh:
             fh.write(
@@ -308,7 +316,7 @@ class TestAliasHook(unittest.TestCase):
             )
         os.chmod(stub, stat.S_IRWXU)
         result = subprocess.run(
-            [HOOK, "auth"],
+            [HOOK, "present", "--", "app.example.com", "token", KEY_AUTH],
             env=self.env,
             capture_output=True,
             text=True,
@@ -318,7 +326,7 @@ class TestAliasHook(unittest.TestCase):
         self.assertEqual(logged.count("set_txt "), 2, logged)
         self.assertEqual(logged.count("has_txt "), 2, logged)
 
-    def test_auth_rejects_a_bad_recheck_wait(self):
+    def test_present_rejects_a_bad_recheck_wait(self):
         self.env["DELEGATION_RECHECK_SECONDS"] = "nope"
         stub = os.path.join(self.dir, "dnsman.py")
         with open(stub, "w", encoding="utf-8") as fh:
@@ -330,7 +338,7 @@ class TestAliasHook(unittest.TestCase):
             )
         os.chmod(stub, stat.S_IRWXU)
         result = subprocess.run(
-            [HOOK, "auth"],
+            [HOOK, "present", "--", "app.example.com", "token", KEY_AUTH],
             env=self.env,
             capture_output=True,
             text=True,
