@@ -175,8 +175,9 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertEqual(cmds[0][1:3], ["accounts", "register"])
 
     def test_register_recovers_the_derived_account_key(self):
-        # lego v5.3.1 CreateRecoverFlags has no --accept-tos. recover still
-        # prompts; stdin y is the non-interactive path. ToS is only on register/run.
+        # lego v5.10.3 CreateRecoverFlags has no --accept-tos. recover still
+        # prompts "Do you want to proceed?"; there is no --yes. stdin y is the
+        # non-interactive path. ToS is only on register/run.
         os.environ["DETERMINISTIC_ACME_ACCOUNT"] = "true"
         key = ec.generate_private_key(ec.SECP256R1())
         cmds = []
