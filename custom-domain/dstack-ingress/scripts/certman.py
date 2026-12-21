@@ -19,6 +19,7 @@ from cryptography import x509
 # Add script directory to path to import dns_providers and acme_common
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import acme_account  # noqa: E402
 import deterministic_key  # noqa: E402
 from acme_common import (  # noqa: E402
     EXIT_ACME_TRANSIENT,
@@ -848,22 +849,23 @@ class CertManager:
 
     def register_account(self, email: str) -> bool:
         """Create the ACME account without issuing, so the CAA can name it
-        before the first order."""
+        before the first order.
+
+        The account key is derived from the app key, so every replica of this
+        app shares one account and can renew with ARI `replaces`.
+        """
         self.last_error_code = EXIT_TRANSIENT
-        cmd = self._get_certbot_command() + [
-            "register", "--non-interactive", "--agree-tos", "--no-eff-email",
-            "--server", acme_server()]
-        # Contactless unless an address is given; see _build_certbot_command.
-        cmd += ["--email", email] if email else ["--register-unsafely-without-email"]
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        except subprocess.TimeoutExpired:
-            print("ACME account registration timed out", file=sys.stderr)
-            self.last_error_code = EXIT_ACME_TRANSIENT
+            key = acme_account.account_key()
+            acme_account.ensure_certbot_account(
+                LETSENCRYPT_DIR, acme_server(), key, email
+            )
+        except subprocess.CalledProcessError as exc:
+            print(f"ACME account key derivation failed: {exc}", file=sys.stderr)
             return False
-        if result.returncode != 0 or not self.acme_account_exists():
-            err = f"{result.stderr or ''}\n{result.stdout or ''}"
-            print(f"ACME account registration failed: {redact(result.stderr.strip())}", file=sys.stderr)
+        except Exception as exc:
+            err = str(exc)
+            print(f"ACME account registration failed: {redact(err)}", file=sys.stderr)
             self.last_error_code, _, _ = classify_acme_error(err)
             return False
         print(f"✓ ACME account registered with {acme_server()}")
@@ -979,8 +981,6 @@ def main():
             sys.exit(1)
         print(path)
         return
-    if args.action == "register" and account_file():
-        return  # every pass asks; skip loading the provider SDKs
     if args.action == "cert-dir":
         if not args.domain:
             parser.error("--domain is required")
