@@ -1,5 +1,4 @@
-Port 2222
-ListenAddress 127.0.0.1
+Port 22
 HostKey /etc/ssh/host-keys/ssh_host_ed25519_key
 AllowUsers root
 PermitRootLogin prohibit-password

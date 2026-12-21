@@ -72,7 +72,7 @@ jobs:
           dev-box/test-startup.sh
           sudo modprobe wireguard
           for scope in dual app-only; do
-            docker run --rm -i --network none --cap-add NET_ADMIN --entrypoint /bin/bash \
+            docker run --rm -i --network none --entrypoint /bin/bash \
               -e DEV_BOX_TEST=isolated check -s -- "$scope" < dev-box/test-certificate-principals.sh
           done
       - name: Test gateway source addresses and OpenSSH penalties

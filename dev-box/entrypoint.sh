@@ -1,7 +1,20 @@
 #!/bin/bash
-# Runtime for PROXY protocol SSH. The build pins go-mmproxy 2.2.1-2+b3;
-# dstack gateway peer addresses are derived from live WireGuard AllowedIPs.
+# Default: certificate-only sshd on port 22, nothing else.
+# SSH_PROXY_PROTOCOL=true: sshd moves to loopback and go-mmproxy listens on
+# port 22 for PROXY protocol from the dstack gateway, so sshd sees the real
+# client address (source-address certificates, Match Address, per-client
+# penalties). The go-mmproxy build is pinned (2.2.1-2+b3).
 set -Eeuo pipefail
+
+case ${SSH_PROXY_PROTOCOL:-false} in
+  true) ;;
+  false|'')
+    /usr/local/sbin/prepare-ssh
+    exec /usr/sbin/sshd -D -e ;;
+  *)
+    echo "SSH_PROXY_PROTOCOL must be 'true' or 'false'" >&2
+    exit 1 ;;
+esac
 
 readonly listen='0.0.0.0:22'
 readonly sshd_target='127.0.0.1:2222'
@@ -9,21 +22,28 @@ readonly sshd_port=2222
 readonly rule_priority=10222
 readonly route_table=10222
 readonly owner_proto=242
-readonly run_dir=/run/ssh-gateway
-readonly allow_file=$run_dir/gateway-peers.txt
 readonly bin=/usr/bin/go-mmproxy
+# dev-box instances share the host network namespace, so the lock that guards
+# the rule, route and filter below must live on the host, not in a per-project
+# volume. /host/run is the host's /run, mounted by the compose file's /:/host.
+readonly lock_file=/host/run/dev-box-ssh-gateway.lock
 
-readonly ca_file=/etc/ssh/user_ca_keys
-readonly principals_file=/etc/ssh/auth_principals
 fail() { echo "ssh gateway: $*" >&2; exit 1; }
 for cmd in ip wg jq flock iptables; do command -v "$cmd" >/dev/null || fail "$cmd is required"; done
 [[ -x $bin ]] || fail "missing pinned go-mmproxy at $bin"
-mkdir -p "$run_dir" /etc/ssh/host-keys
-exec 9>/etc/ssh/host-keys/.gateway.lock
-flock -n 9 || fail 'another SSH gateway supervisor holds the runtime lock'
+[[ -d ${lock_file%/*} ]] || fail "${lock_file%/*} is missing; mount the host root at /host"
+# Held until this process exits (fd 9 is closed for the children below). The
+# lock is taken before anything is reconciled or trapped, so a second
+# instance exits here without touching the first one's network state.
+exec 9>"$lock_file"
+flock -n 9 || fail 'another dev-box on this host already runs SSH_PROXY_PROTOCOL mode'
 
-# Use exactly the same selectors for setup and teardown. A previous container
-# may have been killed before its EXIT trap ran. Recover only tagged state.
+# Setup and teardown use the same selectors, and every one of them carries
+# this feature's tag (policy-rule protocol and route proto 242, the iptables
+# comment). Holding the lock means no live owner exists, so tagged state
+# found at startup was left by a killed run and is safe to remove. Untagged
+# state is never deleted: a foreign rule or route on our priority or table
+# fails the startup check below.
 rule=(priority "$rule_priority" protocol "$owner_proto" iif lo from 127.0.0.1/32
       ipproto tcp sport "$sshd_port" lookup "$route_table")
 route=(local default dev lo table "$route_table" proto "$owner_proto")
@@ -71,10 +91,8 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
-  # Neither cleanup failure should prevent the other operation.
   local network_status=0
   reconcile || network_status=$?
-  rm -f "$allow_file" || echo 'ssh gateway: could not remove peer list' >&2
   (( network_status == 0 )) || fail 'could not clean up gateway network state'
 }
 trap 'exit 129' HUP
@@ -85,21 +103,12 @@ trap cleanup EXIT
 reconcile || fail 'could not clean up gateway network state'
 /usr/local/sbin/prepare-ssh
 
-# Parse peer addresses from active dstack WireGuard state. Only exact IPv4 /32
-# peer AllowedIPs are trusted; no private CIDR or environment override.
-: > "$allow_file"
-interfaces=$(wg show interfaces)
-[[ -n $interfaces ]] || fail 'no active WireGuard interfaces; gateway peers are not trusted'
-for iface in $interfaces; do
-  [[ $iface =~ ^dstack-wg[0-9]+$ ]] || continue
-  wg show "$iface" allowed-ips | awk '
-    NF != 2 || $2 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/32$/ { exit 12 }
-    { print $2 }
-  ' >> "$allow_file" || fail "invalid/non-host gateway AllowedIPs on $iface"
-done
-[[ -s $allow_file ]] || fail 'no dstack gateway peer IPv4 /32 AllowedIPs found'
-sort -u "$allow_file" -o "$allow_file"
-chmod 600 "$allow_file"
+# The firewall rule below drops port 22 from every interface but dstack-wg*.
+# WireGuard only delivers a packet whose source is inside the sending peer's
+# AllowedIPs, so that rule already proves the sender is a gateway peer, even
+# as dstack refreshes the peer list at runtime.
+[[ " $(wg show interfaces) " == *' dstack-wg'* ]] ||
+  fail 'SSH_PROXY_PROTOCOL=true needs a dstack WireGuard interface (dstack-wg*), but none is up; unset it to serve plain sshd on port 22'
 
 # A foreign lookup of our table would redirect unrelated traffic.
 rules=$(ip -4 -N -j rule show)
@@ -111,21 +120,18 @@ ip -4 -N -j route show table all | jq -e --arg t "$route_table" \
 ip -4 route add "${route[@]}"
 ip -4 rule add "${rule[@]}"
 
-# The packaged proxy has no "disable IPv6" flag. TCP cannot connect to a
-# multicast destination, and port zero cannot select a local service. Reject
-# IPv6 immediately rather than using the proxy's default [::1]:443 backend.
+# go-mmproxy has no "disable IPv6" flag and defaults its IPv6 backend to
+# [::1]:443. Point it at a destination that cannot connect (TCP port 0 on a
+# multicast address) so an IPv6 client address in a PROXY header is dropped
+# instead of reaching another local service. The gateway is IPv4-only.
 readonly reject_v6='[ff02::1]:0'
 echo "ssh gateway: IPv6 client addresses unsupported; rejecting IPv6 PROXY sources via $reject_v6" >&2
 
-# Enforce WireGuard ingress in addition to checking the sender IP.
 iptables -w 5 -I INPUT 1 "${filter[@]}"
 
-"$bin" -l "$listen" -4 "$sshd_target" -6 "$reject_v6" -p tcp -v 1 -allowed-subnets "$allow_file" &
+"$bin" -l "$listen" -4 "$sshd_target" -6 "$reject_v6" -p tcp -v 1 9>&- &
 mmproxy_pid=$!
-/usr/sbin/sshd -D -e \
-  -o TrustedUserCAKeys="$ca_file" \
-  -o AuthorizedPrincipalsFile="$principals_file" \
-  -o AuthorizedKeysFile=none &
+/usr/sbin/sshd -D -e -p "$sshd_port" -o ListenAddress=127.0.0.1 9>&- &
 sshd_pid=$!
 # Even a zero exit (e.g. go-mmproxy 2.2.1 failing to bind) is unexpected.
 status=0
