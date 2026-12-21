@@ -64,7 +64,7 @@ next issuance or the CA will refuse with CAA-forbids.
 
 ## Deterministic TLS Keys (SPKI Pinning)
 
-Set `DETERMINISTIC_TLS_KEY=true` to derive a P-256 TLS key per domain from the dstack `/GetKey` endpoint instead of generating a random one. The key depends only on the app's KMS-derived key and the domain, so every instance, restart, upgrade and certificate renewal serves the same public key, and clients can pin its SPKI. Works in both challenge modes; turning it on for an existing deployment re-issues the certificate with the derived key on the next pass.
+Set `DETERMINISTIC_TLS_KEY=true` to derive a TLS key per domain from the dstack `/GetKey` endpoint instead of generating a random one. If `TLS_KEY_TYPE` is unset, a deterministic deployment keeps **v1 P-256** (`dstack-ingress/tls-p256/v1`) so an upgrade does not change a pinned SPKI. New deterministic deployments should set `TLS_KEY_TYPE=P-384` (v2, `dstack-ingress/tls-p384/v2`, Let's Encrypt's 2026-12-03 recommendation). Switching `TLS_KEY_TYPE` changes the SPKI and re-issues. Random keys (deterministic off) default to P-384; nothing pins those, and lego mints a new key on each renewal anyway.
 
 The SPKI stays the same only as long as the app ID and the KMS do. It changes when the app is deployed under a new app ID, when it moves to a different KMS, or when it runs without a KMS (the local key provider ties keys to the host). There is no rotation: if the key has to be replaced, so do the pins. The derived key is not covered by the agent's signature chain; bind it to the app through the attested evidence instead.
 

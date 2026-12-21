@@ -73,6 +73,9 @@ assert_equal "$(sanitize_alpn 'http/1.1')" "http/1.1" "sanitize_alpn accepts htt
 assert_equal "$(sanitize_alpn '')" "" "sanitize_alpn accepts empty"
 assert_equal "$(sanitize_boolean true FLAG)" "true" "sanitize_boolean accepts true"
 assert_equal "$(sanitize_boolean false FLAG)" "false" "sanitize_boolean accepts false"
+assert_equal "$(sanitize_tls_key_type P-384)" "P-384" "sanitize_tls_key_type accepts P-384"
+assert_equal "$(sanitize_tls_key_type EC256)" "P-256" "sanitize_tls_key_type maps EC256 to P-256"
+assert_fails "sanitize_tls_key_type rejects RSA" sanitize_tls_key_type RSA2048
 assert_equal "$(sanitize_acme_profile '')" "" "sanitize_acme_profile accepts empty"
 assert_equal "$(sanitize_acme_profile shortlived)" "shortlived" "sanitize_acme_profile accepts shortlived"
 assert_equal "$(sanitize_acme_profile tlsserver)" "tlsserver" "sanitize_acme_profile accepts tlsserver"

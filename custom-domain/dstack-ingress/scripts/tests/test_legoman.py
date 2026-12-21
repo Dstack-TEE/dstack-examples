@@ -173,6 +173,7 @@ class LegomanProfileTest(unittest.TestCase):
             rc = legoman.register("")
         self.assertEqual(rc, legoman.EXIT_CHANGED)
         self.assertEqual(cmds[0][1:3], ["accounts", "register"])
+        self.assertEqual(cmds[0][cmds[0].index("--key-type") + 1], "EC256")
 
     def test_register_recovers_the_derived_account_key(self):
         # lego v5.10.3 CreateRecoverFlags has no --accept-tos. recover still
@@ -200,11 +201,18 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertEqual(cmds[0][1:3], ["accounts", "recover"])
         self.assertIn("--private-key", cmds[0])
         self.assertNotIn("--accept-tos", cmds[0])
-        self.assertIn("EC256", cmds[0])
         self.assertIn(legoman.NO_EMAIL_ACCOUNT, cmds[0])
         self.assertEqual(stdins, ["y\n"])
         self.assertIn("--key-type", cmds[0])
         self.assertEqual(cmds[0][cmds[0].index("--key-type") + 1], "EC256")
+
+    def test_p256_selects_lego_ec256(self):
+        os.environ["TLS_KEY_TYPE"] = "P-256"
+        self.assertEqual(legoman.key_type(), "EC256")
+
+    def test_deterministic_unset_stays_ec256(self):
+        os.environ["DETERMINISTIC_TLS_KEY"] = "true"
+        self.assertEqual(legoman.key_type(), "EC256")
 
     def test_dns01_delegation_uses_exec_raw(self):
         os.environ["CHALLENGE_TYPE"] = "dns-01"

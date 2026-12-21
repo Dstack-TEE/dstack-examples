@@ -144,8 +144,8 @@ def _renewed_marker(domain: str) -> str:
 
 
 def key_type() -> str:
-    """Certificate key type. lego 5.9+ defaults to EC384; pass this always."""
-    return os.environ.get("TLS_KEY_TYPE", "EC256")
+    """lego --key-type. Always passed: v5.9.0 defaulted to EC384."""
+    return "EC256" if deterministic_key.tls_key_type() == "P-256" else "EC384"
 
 
 def apply_dns_credentials() -> None:
@@ -179,6 +179,11 @@ def _dns_flags() -> List[str]:
     return ["--dns", names[provider]]
 
 
+def _account_key_type() -> str:
+    """ACME account key stays P-256; TLS_KEY_TYPE only applies to certificates."""
+    return "EC256"
+
+
 def _account_flags(email: str) -> List[str]:
     flags = ["--path", LEGO_PATH, "--server", acme_server()]
     # The ACME contact address is optional (RFC 8555 §7.3), and Let's Encrypt
@@ -192,7 +197,7 @@ def _account_flags(email: str) -> List[str]:
 
 def _common_flags(email: str) -> List[str]:
     # register and run need --accept-tos. accounts recover does not accept it.
-    return _account_flags(email) + ["--accept-tos", "--key-type", key_type()]
+    return _account_flags(email) + ["--accept-tos"]
 
 
 def _run(cmd: List[str], timeout: int = RUN_TIMEOUT, stdin: str = "") -> Tuple[int, str]:
@@ -291,11 +296,11 @@ def import_certbot_account(email: str) -> bool:
     except (OSError, ValueError, KeyError) as exc:
         print(f"Warning: could not import certbot account: {exc}", file=sys.stderr)
         return False
-    recover_flags = _common_flags(email)
+    recover_flags = _account_flags(email)
     if not email:
         recover_flags += ["--account-id", NO_EMAIL_ACCOUNT]
     code, _ = _run(
-        [LEGO_BIN, "accounts", "recover"] + recover_flags + ["--private-key", pem_path],
+        [LEGO_BIN, "accounts", "recover"] + recover_flags + ["--private-key", pem_path, "--key-type", _account_key_type()],
         timeout=REGISTER_TIMEOUT,
         stdin="y\n",
     )
@@ -316,7 +321,9 @@ def register(email: str) -> int:
 
     print("Registering ACME account")
     code, output = _run(
-        [LEGO_BIN, "accounts", "register"] + _common_flags(email),
+        [LEGO_BIN, "accounts", "register"]
+        + _common_flags(email)
+        + ["--key-type", _account_key_type()],
         timeout=REGISTER_TIMEOUT,
     )
     if code == 0 and os.path.isfile(account_file(email)):
@@ -348,14 +355,14 @@ def _register_derived(email: str) -> int:
     except Exception as exc:
         print(f"✗ ACME account registration failed: {exc}", file=sys.stderr)
         return classify_acme_error(str(exc))[0]
-    recover_flags = _account_flags(email) + ["--key-type", key_type()]
+    recover_flags = _account_flags(email)
     if not email:
         recover_flags += ["--account-id", NO_EMAIL_ACCOUNT]
     try:
         code, output = _run(
             [LEGO_BIN, "accounts", "recover"]
             + recover_flags
-            + ["--private-key", pem],
+            + ["--private-key", pem, "--key-type", _account_key_type()],
             timeout=REGISTER_TIMEOUT,
             stdin="y\n",
         )
@@ -450,6 +457,7 @@ def run_cert(domain: str, email: str) -> int:
     cmd = (
         [LEGO_BIN, "run"]
         + _common_flags(email)
+        + ["--key-type", key_type()]
         + target
         + force
         + _profile_flags(server_url)

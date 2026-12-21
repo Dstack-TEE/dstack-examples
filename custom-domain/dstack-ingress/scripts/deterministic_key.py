@@ -17,17 +17,50 @@ from cryptography.x509.oid import NameOID
 
 DSTACK_SOCKET = "/var/run/dstack.sock"
 P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+P384_ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973
 
 
 def enabled() -> bool:
     return os.environ.get("DETERMINISTIC_TLS_KEY") == "true"
 
 
+def tls_key_type() -> str:
+    """P-256 (v1) when deterministic and unset, so upgrades keep a pinned SPKI.
+
+    Random (non-deterministic) keys default to P-384. Explicit TLS_KEY_TYPE
+    always wins.
+    """
+    raw = os.environ.get("TLS_KEY_TYPE", "").strip()
+    if not raw:
+        return "P-256" if enabled() else "P-384"
+    key = raw.upper().replace("_", "-")
+    if key in ("P-256", "P256", "EC256"):
+        return "P-256"
+    if key in ("P-384", "P384", "EC384"):
+        return "P-384"
+    raise ValueError(f"TLS_KEY_TYPE must be P-256 or P-384, not {raw!r}")
+
+
 def derive_private_key(key: bytes, domain: str) -> ec.EllipticCurvePrivateKey:
-    material = HKDF(algorithm=hashes.SHA256(), length=48,
-                    salt=b"dstack-ingress/tls-p256/v1",
-                    info=domain.encode()).derive(key)
-    return ec.derive_private_key(int.from_bytes(material, "big") % P256_ORDER or 1, ec.SECP256R1())
+    if tls_key_type() == "P-256":
+        material = HKDF(
+            algorithm=hashes.SHA256(),
+            length=48,
+            salt=b"dstack-ingress/tls-p256/v1",
+            info=domain.encode(),
+        ).derive(key)
+        return ec.derive_private_key(
+            int.from_bytes(material, "big") % P256_ORDER or 1, ec.SECP256R1()
+        )
+    material = HKDF(
+        algorithm=hashes.SHA256(),
+        length=72,
+        salt=b"dstack-ingress/tls-p384/v2",
+        info=domain.encode(),
+    ).derive(key)
+    return ec.derive_private_key(
+        int.from_bytes(material, "big") % P384_ORDER or 1, ec.SECP384R1()
+    )
 
 
 def private_key(domain: str) -> ec.EllipticCurvePrivateKey:
@@ -43,10 +76,11 @@ def key_pem(key: ec.EllipticCurvePrivateKey) -> bytes:
 
 
 def csr_pem(key: ec.EllipticCurvePrivateKey, domain: str) -> bytes:
+    digest = hashes.SHA384() if tls_key_type() == "P-384" else hashes.SHA256()
     return (x509.CertificateSigningRequestBuilder()
             .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, domain)]))
             .add_extension(x509.SubjectAlternativeName([x509.DNSName(domain)]), critical=False)
-            .sign(key, hashes.SHA256())
+            .sign(key, digest)
             .public_bytes(serialization.Encoding.PEM))
 
 
