@@ -46,7 +46,7 @@ DETERMINISTIC_ACME_ACCOUNT=${DETERMINISTIC_ACME_ACCOUNT:-false}
 # ACME account settings, normalised once for both modes. What you are
 # configuring is an ACME account, not a particular client -- which client
 # implements a mode is an implementation detail, and this image already changed
-# it once (certbot for dns-01, lego for tls-alpn-01). So ACME_EMAIL and
+# it once (both modes now use lego). So ACME_EMAIL and
 # ACME_STAGING are the names; CERTBOT_EMAIL and CERTBOT_STAGING are the
 # historical ones and keep working.
 #

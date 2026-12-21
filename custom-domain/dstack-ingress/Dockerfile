@@ -1,7 +1,7 @@
 FROM haproxy@sha256:b9d0f5dda14e99796add7b0b0a25eefc0ae1e85e96fa98e8bc30eed33395fa19
 
 # haproxy image runs as non-root (uid 99) by default; we need root for
-# certbot, DNS management, and writing to /etc/haproxy/certs.
+# DNS management, ACME, and writing to /etc/haproxy/certs.
 USER root
 
 RUN --mount=type=bind,source=pinned-packages.txt,target=/tmp/pinned-packages.txt,ro \

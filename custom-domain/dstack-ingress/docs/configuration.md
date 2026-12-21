@@ -26,16 +26,16 @@ Settings are validated at startup. Any invalid value stops the container with an
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CHALLENGE_TYPE` | `dns-01` | `dns-01` (certbot + DNS credentials) or `tls-alpn-01` (lego, no DNS credentials) |
+| `CHALLENGE_TYPE` | `dns-01` | `dns-01` (lego + DNS credentials) or `tls-alpn-01` (lego, no DNS credentials) |
 | `ACME_PROFILE` | | ACME certificate profile (e.g. `shortlived` for ~6-day certificates, `tlsserver` for 45-day, `classic`). Strict by default; prefix with `preferred:` (e.g. `preferred:shortlived`) to allow fallback. See [ACME & Certificates](acme-and-certificates.md) |
 | `ACME_EMAIL` | | Optional, public ACME contact address (`CERTBOT_EMAIL` still works). See [ACME & Certificates](acme-and-certificates.md#the-acme-contact-address-is-optional-and-public) |
 | `ACME_STAGING` | `false` | Use Let's Encrypt staging, in either mode (`CERTBOT_STAGING` still works) |
 | `ACME_DIRECTORY_URL` | | ACME directory URL of a test server such as Pebble (takes precedence over `ACME_STAGING`; CAA records always name `letsencrypt.org`) |
 | `RENEW_INTERVAL` | `43200` (`21600` for `shortlived`) | Seconds between successful certificate checks per domain. Failed domains back off independently by error class (`rate_limited`, `config_error`, `acme_transient`, `transient`) |
-| `RENEW_DAYS_BEFORE` | client default | Days of remaining lifetime that trigger renewal (passed to lego as `--renew-days`, written to certbot's `renew_before_expiry`; unsetting removes it). Must be `< 5` when `ACME_PROFILE=shortlived` |
+| `RENEW_DAYS_BEFORE` | client default | Days of remaining lifetime that trigger renewal (passed to lego as `--renew-days`). Must be `< 5` when `ACME_PROFILE=shortlived` |
 | `DETERMINISTIC_TLS_KEY` | `false` | Derive a stable P-256 TLS key per domain from the dstack KMS for SPKI pinning. See [ACME & Certificates](acme-and-certificates.md#deterministic-tls-keys-spki-pinning) |
 | `DETERMINISTIC_ACME_ACCOUNT` | `false` | Derive the ACME account key from the app key so every replica shares one account. See [ACME & Certificates](acme-and-certificates.md#shared-acme-account-derived-from-the-app-key) |
-| `CERTBOT_TIMEOUT` | propagation wait + `180s`, min `300s` | Seconds a single certbot run may take. Derived from the provider's propagation wait or `DELEGATION_PROPAGATION_SECONDS`; explicit values are used literally |
+
 
 ### DNS & Challenge Delegation
 

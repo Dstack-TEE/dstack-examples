@@ -9,24 +9,19 @@ dstack's key derivation and cannot separate keys.
 """
 
 import base64
-import hashlib
 import json
 import os
-import re
-import shutil
 import subprocess
 import urllib.parse
-from datetime import datetime, timezone
 from typing import Dict, Optional, Tuple
 from urllib.error import HTTPError
-from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa, utils
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from deterministic_key import DSTACK_SOCKET, P256_ORDER, write_file
+from deterministic_key import DSTACK_SOCKET, P256_ORDER
 
 HKDF_SALT = b"dstack-ingress/acme-p256/v1"
 GETKEY_PATH = "acme/account"
@@ -115,48 +110,6 @@ def pem_from_jwk(jwk: dict) -> bytes:
             serialization.NoEncryption(),
         )
     raise ValueError(f"unsupported JWK kty {kty!r}")
-
-
-def certbot_account_id(key: ec.EllipticCurvePrivateKey) -> str:
-    pem = key.public_key().public_bytes(
-        serialization.Encoding.PEM,
-        serialization.PublicFormat.SubjectPublicKeyInfo,
-    )
-    return hashlib.md5(pem, usedforsecurity=False).hexdigest()
-
-
-def _accounts_dir(root: str, server: str) -> str:
-    parsed = urlparse(server)
-    return os.path.join(root, "accounts", parsed.netloc + parsed.path)
-
-
-def write_certbot_account(
-    root: str, server: str, key: ec.EllipticCurvePrivateKey, uri: str
-) -> str:
-    """Write certbot's private_key.json / regr.json / meta.json for `key`."""
-    path = os.path.join(_accounts_dir(root, server), certbot_account_id(key))
-    os.makedirs(path, mode=0o700, exist_ok=True)
-    os.chmod(path, 0o700)
-    write_file(
-        os.path.join(path, "private_key.json"),
-        json.dumps(private_jwk(key)).encode(),
-    )
-    write_file(
-        os.path.join(path, "regr.json"),
-        json.dumps({"body": {}, "uri": uri}).encode(),
-    )
-    write_file(
-        os.path.join(path, "meta.json"),
-        json.dumps(
-            {
-                "creation_dt": datetime.now(timezone.utc).strftime(
-                    "%Y-%m-%dT%H:%M:%SZ"
-                ),
-                "creation_host": "dstack-ingress",
-            }
-        ).encode(),
-    )
-    return path
 
 
 def _b64url(data: bytes) -> str:
@@ -252,72 +205,4 @@ def new_account(server: str, key: ec.EllipticCurvePrivateKey, email: str = "") -
             continue
         raise RuntimeError(last_error)
     raise RuntimeError(last_error)
-
-
-def certbot_account_uri(
-    root: str, server: str, key: ec.EllipticCurvePrivateKey
-) -> Optional[str]:
-    path = os.path.join(
-        _accounts_dir(root, server), certbot_account_id(key), "regr.json"
-    )
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh).get("uri")
-    except (OSError, ValueError):
-        return None
-
-
-def referenced_certbot_account_ids(renewal_dir: str) -> set:
-    ids = set()
-    if not renewal_dir or not os.path.isdir(renewal_dir):
-        return ids
-    for name in os.listdir(renewal_dir):
-        if not name.endswith(".conf"):
-            continue
-        try:
-            with open(os.path.join(renewal_dir, name), encoding="utf-8") as fh:
-                for line in fh:
-                    match = re.match(r"\s*account\s*=\s*(\S+)", line)
-                    if match:
-                        ids.add(match.group(1))
-        except OSError:
-            continue
-    return ids
-
-
-def prune_other_certbot_accounts(
-    root: str,
-    server: str,
-    key: ec.EllipticCurvePrivateKey,
-    keep_ids=None,
-) -> None:
-    keep = {certbot_account_id(key)}
-    if keep_ids:
-        keep |= set(keep_ids)
-    base = _accounts_dir(root, server)
-    if not os.path.isdir(base):
-        return
-    for name in os.listdir(base):
-        if name in keep:
-            continue
-        path = os.path.join(base, name)
-        if os.path.isdir(path):
-            shutil.rmtree(path, ignore_errors=True)
-
-
-def ensure_certbot_account(
-    root: str,
-    server: str,
-    key: ec.EllipticCurvePrivateKey,
-    email: str = "",
-    renewal_dir: Optional[str] = None,
-) -> str:
-    uri = certbot_account_uri(root, server, key)
-    if not uri:
-        uri = new_account(server, key, email)
-        write_certbot_account(root, server, key, uri)
-    prune_other_certbot_accounts(
-        root, server, key, referenced_certbot_account_ids(renewal_dir or "")
-    )
-    return uri
 
