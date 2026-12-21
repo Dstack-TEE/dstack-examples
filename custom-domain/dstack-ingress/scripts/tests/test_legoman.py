@@ -167,8 +167,11 @@ class LegomanProfileTest(unittest.TestCase):
         key = ec.generate_private_key(ec.SECP256R1())
         cmds = []
 
+        stdins = []
+
         def fake_run(cmd, **kw):
             cmds.append(cmd)
+            stdins.append(kw.get("stdin"))
             os.makedirs(os.path.dirname(legoman.account_file("")), exist_ok=True)
             with open(legoman.account_file(""), "w", encoding="utf-8") as fh:
                 fh.write("{}")
@@ -181,8 +184,10 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertEqual(rc, legoman.EXIT_CHANGED)
         self.assertEqual(cmds[0][1:3], ["accounts", "recover"])
         self.assertIn("--private-key", cmds[0])
+        self.assertNotIn("--accept-tos", cmds[0])
         self.assertIn("EC256", cmds[0])
         self.assertIn(legoman.NO_EMAIL_ACCOUNT, cmds[0])
+        self.assertEqual(stdins, ["y\n"])
 
 
 if __name__ == "__main__":

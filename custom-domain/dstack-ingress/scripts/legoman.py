@@ -139,8 +139,8 @@ def _renewed_marker(domain: str) -> str:
     return os.path.join(LEGO_PATH, f".renewed-{domain}")
 
 
-def _common_flags(email: str) -> List[str]:
-    flags = ["--path", LEGO_PATH, "--server", acme_server(), "--accept-tos"]
+def _account_flags(email: str) -> List[str]:
+    flags = ["--path", LEGO_PATH, "--server", acme_server()]
     # The ACME contact address is optional (RFC 8555 §7.3), and Let's Encrypt
     # stopped sending expiry notifications in 2025, so it buys little. It is
     # also published: the account document is served as evidence, so an address
@@ -148,6 +148,11 @@ def _common_flags(email: str) -> List[str]:
     if email:
         flags += ["--email", email]
     return flags
+
+
+def _common_flags(email: str) -> List[str]:
+    # register and run need --accept-tos. accounts recover does not accept it.
+    return _account_flags(email) + ["--accept-tos"]
 
 
 def _run(cmd: List[str], timeout: int = RUN_TIMEOUT, stdin: str = "") -> Tuple[int, str]:
@@ -230,16 +235,22 @@ def _register_derived(email: str) -> int:
     except Exception as exc:
         print(f"✗ ACME account registration failed: {exc}", file=sys.stderr)
         return classify_acme_error(str(exc))[0]
-    recover_flags = _common_flags(email)
+    recover_flags = _account_flags(email)
     if not email:
         recover_flags += ["--account-id", NO_EMAIL_ACCOUNT]
-    code, output = _run(
-        [LEGO_BIN, "accounts", "recover"]
-        + recover_flags
-        + ["--private-key", pem, "--key-type", "EC256"],
-        timeout=REGISTER_TIMEOUT,
-        stdin="y\n",
-    )
+    try:
+        code, output = _run(
+            [LEGO_BIN, "accounts", "recover"]
+            + recover_flags
+            + ["--private-key", pem, "--key-type", "EC256"],
+            timeout=REGISTER_TIMEOUT,
+            stdin="y\n",
+        )
+    finally:
+        try:
+            os.remove(pem)
+        except OSError:
+            pass
     if code == 0 and os.path.isfile(account_file(email)):
         print("✓ ACME account registered")
         return EXIT_CHANGED
