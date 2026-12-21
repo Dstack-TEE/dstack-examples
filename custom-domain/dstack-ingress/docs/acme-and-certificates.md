@@ -44,6 +44,15 @@ It also does not stay private. The ACME account document is published as attesta
 
 Under the hood the two clients differ: lego simply omits the flag, while certbot needs `--register-unsafely-without-email` — its "unsafely" naming predates Let's Encrypt dropping expiry mail, and the container passes it for you.
 
+## Shared ACME Account (derived from the app key)
+
+The ACME account key is derived from dstack `/GetKey` with path `acme/account`
+(mapped secp256k1 → P-256, the same construction as deterministic TLS keys).
+`purpose` is not part of GetKey's derivation and is not used to separate keys.
+Every instance of the same app therefore shares one ACME account, so any
+replica can renew with ARI `replaces`. A leftover account from an older image
+(random key) is replaced; CAA `accounturi` is rewritten on the next pass.
+
 ## Deterministic TLS Keys (SPKI Pinning)
 
 Set `DETERMINISTIC_TLS_KEY=true` to derive a P-256 TLS key per domain from the dstack `/GetKey` endpoint instead of generating a random one. The key depends only on the app's KMS-derived key and the domain, so every instance, restart, upgrade and certificate renewal serves the same public key, and clients can pin its SPKI. Works in both challenge modes; turning it on for an existing deployment re-issues the certificate with the derived key on the next pass.

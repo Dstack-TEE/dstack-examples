@@ -611,6 +611,20 @@ class ErrorClassificationTest(EnvTestCase):
         self.assertEqual(code_tr, acme_common.EXIT_ACME_TRANSIENT)
 
 
+class DerivedAccountTest(unittest.TestCase):
+    def test_register_uses_the_derived_account_key(self):
+        mgr = object.__new__(certman.CertManager)
+        key = object()
+        with mock.patch("acme_account.account_key", return_value=key), mock.patch(
+            "acme_account.ensure_certbot_account", return_value="https://acme.test/acct/1"
+        ) as ensure:
+            self.assertTrue(mgr.register_account("ops@example.com"))
+        ensure.assert_called_once()
+        self.assertEqual(ensure.call_args.args[1], certman.acme_server())
+        self.assertIs(ensure.call_args.args[2], key)
+        self.assertEqual(ensure.call_args.args[3], "ops@example.com")
+
+
 class NoDuplicateDefinitionsTest(unittest.TestCase):
     """Python shadows a repeated class or method silently; unittest counts the
     later one and the total still goes up, so a duplicated block looks like

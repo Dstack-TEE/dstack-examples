@@ -32,6 +32,7 @@ import sys
 from typing import List, Optional, Tuple
 from urllib.parse import urlparse
 
+import acme_account
 import deterministic_key
 from acme_common import (
     EXIT_ACME_TRANSIENT,
@@ -186,14 +187,32 @@ def _fallback_marker_path(domain: str) -> str:
 
 
 def register(email: str) -> int:
-    """Create the ACME account without issuing anything."""
-    if os.path.isfile(account_file(email)):
-        print("ACME account already exists")
-        return EXIT_UNCHANGED
+    """Create the ACME account without issuing anything.
 
+    The account key is derived from the app key, so every replica shares one
+    account and can renew with ARI `replaces`. lego's `accounts register`
+    generates a random key, so we register with ACME ourselves and then
+    `accounts recover` imports that key into lego's files.
+    """
     print("Registering ACME account")
+    try:
+        key = acme_account.account_key()
+        acme_account.new_account(acme_server(), key, email)
+        pem = os.path.join(LEGO_PATH, ".derived-account.key")
+        deterministic_key.write_file(pem, deterministic_key.key_pem(key))
+    except subprocess.CalledProcessError as exc:
+        print(f"✗ ACME account key derivation failed: {exc}", file=sys.stderr)
+        return EXIT_TRANSIENT
+    except Exception as exc:
+        print(f"✗ ACME account registration failed: {exc}", file=sys.stderr)
+        return classify_acme_error(str(exc))[0]
+    recover_flags = _common_flags(email)
+    if not email:
+        recover_flags += ["--account-id", NO_EMAIL_ACCOUNT]
     code, output = _run(
-        [LEGO_BIN, "accounts", "register"] + _common_flags(email),
+        [LEGO_BIN, "accounts", "recover"]
+        + recover_flags
+        + ["--private-key", pem, "--key-type", "EC256"],
         timeout=REGISTER_TIMEOUT,
     )
     if code == 0 and os.path.isfile(account_file(email)):
