@@ -89,9 +89,18 @@ def account_file() -> Optional[str]:
     """certbot's account for acme_server(), stored under the directory URL's
     host and path."""
     parsed = urlparse(acme_server())
-    pattern = os.path.join(LETSENCRYPT_DIR, "accounts", parsed.netloc + parsed.path,
-                           "*", "regr.json")
-    matches = sorted(glob.glob(pattern))
+    base = os.path.join(LETSENCRYPT_DIR, "accounts", parsed.netloc + parsed.path)
+    if acme_account.enabled():
+        try:
+            key = acme_account.account_key()
+            derived = os.path.join(
+                base, acme_account.certbot_account_id(key), "regr.json"
+            )
+            if os.path.isfile(derived):
+                return derived
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
+            pass
+    matches = sorted(glob.glob(os.path.join(base, "*", "regr.json")))
     return matches[0] if matches else None
 
 
@@ -849,23 +858,45 @@ class CertManager:
 
     def register_account(self, email: str) -> bool:
         """Create the ACME account without issuing, so the CAA can name it
-        before the first order.
-
-        The account key is derived from the app key, so every replica of this
-        app shares one account and can renew with ARI `replaces`.
-        """
+        before the first order."""
         self.last_error_code = EXIT_TRANSIENT
+        if acme_account.enabled():
+            try:
+                key = acme_account.account_key()
+                acme_account.ensure_certbot_account(
+                    LETSENCRYPT_DIR,
+                    acme_server(),
+                    key,
+                    email,
+                    renewal_dir=os.path.join(LETSENCRYPT_DIR, "renewal"),
+                )
+            except subprocess.CalledProcessError as exc:
+                print(f"ACME account key derivation failed: {exc}", file=sys.stderr)
+                return False
+            except Exception as exc:
+                err = str(exc)
+                print(
+                    f"ACME account registration failed: {redact(err)}",
+                    file=sys.stderr,
+                )
+                self.last_error_code, _, _ = classify_acme_error(err)
+                return False
+            print(f"✓ ACME account registered with {acme_server()}")
+            return True
+        cmd = self._get_certbot_command() + [
+            "register", "--non-interactive", "--agree-tos", "--no-eff-email",
+            "--server", acme_server()]
+        # Contactless unless an address is given; see _build_certbot_command.
+        cmd += ["--email", email] if email else ["--register-unsafely-without-email"]
         try:
-            key = acme_account.account_key()
-            acme_account.ensure_certbot_account(
-                LETSENCRYPT_DIR, acme_server(), key, email
-            )
-        except subprocess.CalledProcessError as exc:
-            print(f"ACME account key derivation failed: {exc}", file=sys.stderr)
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            print("ACME account registration timed out", file=sys.stderr)
+            self.last_error_code = EXIT_ACME_TRANSIENT
             return False
-        except Exception as exc:
-            err = str(exc)
-            print(f"ACME account registration failed: {redact(err)}", file=sys.stderr)
+        if result.returncode != 0 or not self.acme_account_exists():
+            err = f"{result.stderr or ''}\n{result.stdout or ''}"
+            print(f"ACME account registration failed: {redact(result.stderr.strip())}", file=sys.stderr)
             self.last_error_code, _, _ = classify_acme_error(err)
             return False
         print(f"✓ ACME account registered with {acme_server()}")
@@ -981,6 +1012,8 @@ def main():
             sys.exit(1)
         print(path)
         return
+    if args.action == "register" and account_file() and not acme_account.enabled():
+        return  # every pass asks; skip loading the provider SDKs
     if args.action == "cert-dir":
         if not args.domain:
             parser.error("--domain is required")

@@ -187,12 +187,34 @@ def _fallback_marker_path(domain: str) -> str:
 
 
 def register(email: str) -> int:
-    """Create the ACME account without issuing anything.
+    """Create the ACME account without issuing anything."""
+    if acme_account.enabled():
+        return _register_derived(email)
+    if os.path.isfile(account_file(email)):
+        print("ACME account already exists")
+        return EXIT_UNCHANGED
 
-    The account key is derived from the app key, so every replica shares one
-    account and can renew with ARI `replaces`. lego's `accounts register`
-    generates a random key, so we register with ACME ourselves and then
-    `accounts recover` imports that key into lego's files.
+    print("Registering ACME account")
+    code, output = _run(
+        [LEGO_BIN, "accounts", "register"] + _common_flags(email),
+        timeout=REGISTER_TIMEOUT,
+    )
+    if code == 0 and os.path.isfile(account_file(email)):
+        print("✓ ACME account registered")
+        return EXIT_CHANGED
+    print(f"✗ ACME account registration failed (exit code {code})", file=sys.stderr)
+    if code == 124:
+        return EXIT_ACME_TRANSIENT
+    err_code, _, _ = classify_acme_error(output)
+    return err_code
+
+
+def _register_derived(email: str) -> int:
+    """Register the app-derived key, then import it into lego.
+
+    lego's `accounts register` generates a random key, which would give each
+    replica its own account. We register with ACME ourselves and then
+    `accounts recover` writes lego's files from that key.
     """
     print("Registering ACME account")
     try:
