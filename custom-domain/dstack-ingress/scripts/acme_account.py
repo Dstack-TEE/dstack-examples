@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import urllib.parse
@@ -28,6 +29,10 @@ from deterministic_key import DSTACK_SOCKET, P256_ORDER, write_file
 
 HKDF_SALT = b"dstack-ingress/acme-p256/v1"
 GETKEY_PATH = "acme/account"
+
+
+def enabled() -> bool:
+    return os.environ.get("DETERMINISTIC_ACME_ACCOUNT", "false") == "true"
 
 
 def derive_account_key(key: bytes) -> ec.EllipticCurvePrivateKey:
@@ -173,7 +178,11 @@ def _sign(key: ec.EllipticCurvePrivateKey, protected: dict, payload: dict) -> di
 
 
 def new_account(server: str, key: ec.EllipticCurvePrivateKey, email: str = "") -> str:
-    """Register the derived key, or return the existing account for it."""
+    """Register the derived key, or return the existing account for it.
+
+    A 200 with Location is the same key already registered (another replica).
+    badNonce is retried with a fresh nonce.
+    """
     status, _, body = _http("GET", server)
     if status >= 400:
         raise RuntimeError(f"ACME directory {server} returned HTTP {status}")
@@ -181,25 +190,29 @@ def new_account(server: str, key: ec.EllipticCurvePrivateKey, email: str = "") -
     payload = {"termsOfServiceAgreed": True}
     if email:
         payload["contact"] = [f"mailto:{email}"]
-    protected = {
-        "alg": "ES256",
-        "nonce": _nonce(directory),
-        "url": directory["newAccount"],
-        "jwk": public_jwk(key),
-    }
-    body = json.dumps(_sign(key, protected, payload)).encode()
-    status, headers, _ = _http(
-        "POST",
-        directory["newAccount"],
-        data=body,
-        headers={"Content-Type": "application/jose+json"},
-    )
-    location = _header(headers, "Location")
-    if status not in (200, 201) or not location:
-        raise RuntimeError(
-            f"ACME newAccount returned HTTP {status} without an account URL"
+    last_error = "ACME newAccount failed"
+    for _ in range(3):
+        protected = {
+            "alg": "ES256",
+            "nonce": _nonce(directory),
+            "url": directory["newAccount"],
+            "jwk": public_jwk(key),
+        }
+        request = json.dumps(_sign(key, protected, payload)).encode()
+        status, headers, resp = _http(
+            "POST",
+            directory["newAccount"],
+            data=request,
+            headers={"Content-Type": "application/jose+json"},
         )
-    return location
+        location = _header(headers, "Location")
+        if status in (200, 201) and location:
+            return location
+        last_error = f"ACME newAccount returned HTTP {status} without an account URL"
+        if status == 400 and b"badNonce" in resp:
+            continue
+        raise RuntimeError(last_error)
+    raise RuntimeError(last_error)
 
 
 def certbot_account_uri(
@@ -215,15 +228,38 @@ def certbot_account_uri(
         return None
 
 
+def referenced_certbot_account_ids(renewal_dir: str) -> set:
+    ids = set()
+    if not renewal_dir or not os.path.isdir(renewal_dir):
+        return ids
+    for name in os.listdir(renewal_dir):
+        if not name.endswith(".conf"):
+            continue
+        try:
+            with open(os.path.join(renewal_dir, name), encoding="utf-8") as fh:
+                for line in fh:
+                    match = re.match(r"\s*account\s*=\s*(\S+)", line)
+                    if match:
+                        ids.add(match.group(1))
+        except OSError:
+            continue
+    return ids
+
+
 def prune_other_certbot_accounts(
-    root: str, server: str, key: ec.EllipticCurvePrivateKey
+    root: str,
+    server: str,
+    key: ec.EllipticCurvePrivateKey,
+    keep_ids=None,
 ) -> None:
-    keep = certbot_account_id(key)
+    keep = {certbot_account_id(key)}
+    if keep_ids:
+        keep |= set(keep_ids)
     base = _accounts_dir(root, server)
     if not os.path.isdir(base):
         return
     for name in os.listdir(base):
-        if name == keep:
+        if name in keep:
             continue
         path = os.path.join(base, name)
         if os.path.isdir(path):
@@ -231,12 +267,18 @@ def prune_other_certbot_accounts(
 
 
 def ensure_certbot_account(
-    root: str, server: str, key: ec.EllipticCurvePrivateKey, email: str = ""
+    root: str,
+    server: str,
+    key: ec.EllipticCurvePrivateKey,
+    email: str = "",
+    renewal_dir: Optional[str] = None,
 ) -> str:
     uri = certbot_account_uri(root, server, key)
     if not uri:
         uri = new_account(server, key, email)
         write_certbot_account(root, server, key, uri)
-    prune_other_certbot_accounts(root, server, key)
+    prune_other_certbot_accounts(
+        root, server, key, referenced_certbot_account_ids(renewal_dir or "")
+    )
     return uri
 
