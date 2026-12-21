@@ -130,20 +130,18 @@ The host rootfs is a read-only, dm-verity-protected image, so tools can't be ins
 
 ## Build and pin the image
 
-The image is built from this directory by [`build-dev-box.yml`](../.github/workflows/build-dev-box.yml). It uses the immutable base `debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`, one Debian snapshot (`20261205T000000Z`) for trixie, updates, security, and backports, and exact OpenSSH `1:10.6p2-1~bpo13+1` package versions.
+[`build-dev-box.yml`](../.github/workflows/build-dev-box.yml) builds the image twice on separate runners and publishes only if both OCI manifest digests match. The build uses BuildKit `v0.35.2`, a pinned base image, one Debian snapshot, and exact OpenSSH package versions.
 
-To reproduce locally on a machine with Docker Buildx and Skopeo installed, run from the repository root:
+To rebuild and compare the digest, run from the repository root with Docker Buildx and Skopeo installed:
 
 ```bash
-set -euo pipefail
+docker buildx create --name dev-box-builder --driver docker-container \
+  --driver-opt image=moby/buildkit:v0.35.2 --use
 docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=0 \
   --provenance=false --sbom=false --no-cache \
   --output type=oci,dest=dev-box-image.tar,rewrite-timestamp=true dev-box
-skopeo inspect --raw oci-archive:dev-box-image.tar \
-  | skopeo manifest-digest /dev/stdin
+skopeo inspect --raw oci-archive:dev-box-image.tar | skopeo manifest-digest /dev/stdin
 ```
-
-The workflow uses a two-runner build matrix and compares the OCI manifest digests before publishing. Pull requests build and test without registry writes. `workflow_dispatch` publishes a `sha-<commit>` tag for the selected branch (for approval before merge); a build on `main` also moves `latest`. Only digest files are uploaded from the two builds; the first runner's OCI archive is uploaded only for publishable events. The publish job verifies the registry manifest digest against the independently checked build digest. No dynamic revision labels, provenance, SBOM, or source-control metadata are injected into the image, so changes to this README or the compose example do not change the build output. Package logs and caches and any build-time SSH host keys are removed; host keys are generated randomly at first container start and persisted in the `ssh-host-keys` volume, outside the reproducible image. The output exporter rewrites image timestamps from `SOURCE_DATE_EPOCH`; the Dockerfile does not persist that variable in the runtime image.
 
 After the branch build has published, obtain the published image digest from its verified OCI digest in the workflow log. Update the image reference in both [`docker-compose.yaml`](./docker-compose.yaml) and this README to `ghcr.io/dstack-tee/dstack-dev-box:sha-<commit>@sha256:<published-digest>`. Do not guess or copy a locally invented digest: the reference must use the digest of the published image. For a quick, non-attested test, [ttl.sh](https://ttl.sh) holds anonymous images for up to 24 hours:
 
