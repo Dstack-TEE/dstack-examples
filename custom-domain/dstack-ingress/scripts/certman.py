@@ -235,6 +235,15 @@ class CertManager:
     def _fallback_marker_path(self, domain: str) -> str:
         return os.path.join(LETSENCRYPT_DIR, f".profile-fallback-{safe_domain_key(domain)}")
 
+    def _account_cli_args(self) -> List[str]:
+        """Pin certbot to the derived account when several dirs exist."""
+        if not acme_account.enabled():
+            return []
+        path = account_file()
+        if not path:
+            return []
+        return ["--account", os.path.basename(os.path.dirname(path))]
+
     def _build_certbot_command(self, action: str, domain: str, email: str,
                                extra_args: Tuple[str, ...] = ()) -> List[str]:
         """Build certbot command using provider configuration."""
@@ -255,6 +264,7 @@ class CertManager:
                     f"--manual-cleanup-hook={hook} cleanup",
                     "--agree-tos", "--no-eff-email",
                 ])
+                base_cmd.extend(self._account_cli_args())
                 # Same optional-contact handling as the plugin path below.
                 if email:
                     base_cmd.extend(["--email", email])
@@ -300,6 +310,7 @@ class CertManager:
         if action == "certonly":
             base_cmd.extend(extra_args)
             base_cmd.extend(self._profile_cli_args())
+            base_cmd.extend(self._account_cli_args())
             base_cmd.extend(["--agree-tos", "--no-eff-email"])
             # The ACME contact address is optional (RFC 8555 section 7.3), and
             # it is published: the account document is served as attestation
