@@ -29,6 +29,7 @@ class FakeProvider(DNSProvider):
     """In-memory provider: each create is a new record, delete is by id."""
 
     def __init__(self, records=None):
+        super().__init__()
         self.records = list(records or [])
         self._next_id = 1
 
