@@ -58,9 +58,9 @@ is where the footgun lives (`acme/api/order.go` retries `alreadyReplaced` by
 clearing `replaces` and re-ordering). certbot 5.x does not send `replaces` at
 all; dns-01 cannot be the single-issuer client until #5.
 
-**Plan order:** this document used to say "#3 implementation follows #5". That
-swaps the issue's order. It is the owner's call. Until they answer, **#3 stays
-design only; do not start #5 code.**
+**Plan order (owner):** #5 (dns-01 → lego, including the 409 override), then
+#6 (P-384 / v2 derivation), then this loop (#3 implementation), then #4
+(`SET_ALIAS=false`). This document stays design-only until #5 and #6 land.
 
 ## How a replica gets a certificate
 
@@ -98,12 +98,21 @@ Fetch, in order, until one leaf passes the install checks:
    names, not the customer LB.
 2. The public name (customer LB / GeoDNS), same SNI.
 
-Source of the list: configurable on the ingress, **and** something Cloud
-#7 already has to know (every gateway target of the app). Coordinate with
-cloud-infra so the helper can set `CERT_FETCH_ENDPOINTS` when the app
-spans more than one gateway suffix. Until that helper exists, operators
-set it by hand. An empty list means "public name only", which is enough
-for a single-region app and **wrong** for multi-region.
+Source of the list: **both**. The operator may set `CERT_FETCH_ENDPOINTS`
+explicitly. Cloud's compose helper (#7) fills it from the app's gateway
+target list when the app spans more than one suffix. Explicit operator
+value wins; the helper should still write it so a blank compose is not
+silent. An empty list means "public name only", which is enough for a
+single-region app and **wrong** for GeoDNS / per-region LB.
+
+Contract:
+
+```
+CERT_FETCH_ENDPOINTS=gateway.dstack-prod5.phala.network,gateway.dstack-prod8.phala.network
+```
+
+Comma-separated hostnames, no scheme, no path, TCP 443, SNI = the customer
+domain. Prefer `gateway.<suffix>` over `_.<suffix>` (Android).
 
 Self-hit: a handshake may land on ourselves. That leaf fails the "newer
 than local" check or we have no leaf; we try the next endpoint.
@@ -250,8 +259,7 @@ dns-01 is on lego, and never lets lego retry without `replaces`.
 - A lock service, a shared volume, or a Phala Cloud API for "give me the
   cert".
 
-## Open questions (owner)
+## Closed questions (owner)
 
-1. Plan order: keep #3 after #2 as in the issue, or implement #5 (lego
-   dns-01 + 409 override) before any #3 code?
-2. Who fills `CERT_FETCH_ENDPOINTS` — operator, Cloud helper (#7), or both?
+1. Plan order: #5, then #6, then this implementation, then #4.
+2. `CERT_FETCH_ENDPOINTS`: operator **and** Cloud helper (#7). Format above.
