@@ -57,6 +57,7 @@ class LegomanProfileTest(unittest.TestCase):
         "ACME_STAGING",
         "ACME_DIRECTORY_URL",
         "DETERMINISTIC_TLS_KEY",
+        "DETERMINISTIC_ACME_ACCOUNT",
         "DSTACK_CERT_STATE_DIR",
     )
 
@@ -145,6 +146,50 @@ class LegomanProfileTest(unittest.TestCase):
         self.assertIsNotNone(failure)
         self.assertEqual(failure["exit_code"], acme_common.EXIT_RATE_LIMITED)
         self.assertIsNotNone(failure["retry_after"])
+
+    def test_register_without_the_flag_uses_lego_register(self):
+        cmds = []
+
+        def fake_run(cmd, **kw):
+            cmds.append(cmd)
+            os.makedirs(os.path.dirname(legoman.account_file("")), exist_ok=True)
+            with open(legoman.account_file(""), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            return 0, ""
+
+        with unittest.mock.patch("legoman._run", side_effect=fake_run):
+            rc = legoman.register("")
+        self.assertEqual(rc, legoman.EXIT_CHANGED)
+        self.assertEqual(cmds[0][1:3], ["accounts", "register"])
+
+    def test_register_recovers_the_derived_account_key(self):
+        # lego v5.3.1 CreateRecoverFlags has no --accept-tos. recover still
+        # prompts; stdin y is the non-interactive path. ToS is only on register/run.
+        os.environ["DETERMINISTIC_ACME_ACCOUNT"] = "true"
+        key = ec.generate_private_key(ec.SECP256R1())
+        cmds = []
+
+        stdins = []
+
+        def fake_run(cmd, **kw):
+            cmds.append(cmd)
+            stdins.append(kw.get("stdin"))
+            os.makedirs(os.path.dirname(legoman.account_file("")), exist_ok=True)
+            with open(legoman.account_file(""), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            return 0, ""
+
+        with unittest.mock.patch("acme_account.account_key", return_value=key), \
+             unittest.mock.patch("acme_account.new_account", return_value="https://acme.test/acct/1"), \
+             unittest.mock.patch("legoman._run", side_effect=fake_run):
+            rc = legoman.register("")
+        self.assertEqual(rc, legoman.EXIT_CHANGED)
+        self.assertEqual(cmds[0][1:3], ["accounts", "recover"])
+        self.assertIn("--private-key", cmds[0])
+        self.assertNotIn("--accept-tos", cmds[0])
+        self.assertIn("EC256", cmds[0])
+        self.assertIn(legoman.NO_EMAIL_ACCOUNT, cmds[0])
+        self.assertEqual(stdins, ["y\n"])
 
 
 if __name__ == "__main__":

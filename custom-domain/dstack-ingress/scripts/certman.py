@@ -19,6 +19,7 @@ from cryptography import x509
 # Add script directory to path to import dns_providers and acme_common
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import acme_account  # noqa: E402
 import deterministic_key  # noqa: E402
 from acme_common import (  # noqa: E402
     EXIT_ACME_TRANSIENT,
@@ -88,9 +89,18 @@ def account_file() -> Optional[str]:
     """certbot's account for acme_server(), stored under the directory URL's
     host and path."""
     parsed = urlparse(acme_server())
-    pattern = os.path.join(LETSENCRYPT_DIR, "accounts", parsed.netloc + parsed.path,
-                           "*", "regr.json")
-    matches = sorted(glob.glob(pattern))
+    base = os.path.join(LETSENCRYPT_DIR, "accounts", parsed.netloc + parsed.path)
+    if acme_account.enabled():
+        try:
+            key = acme_account.account_key()
+            derived = os.path.join(
+                base, acme_account.certbot_account_id(key), "regr.json"
+            )
+            if os.path.isfile(derived):
+                return derived
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
+            pass
+    matches = sorted(glob.glob(os.path.join(base, "*", "regr.json")))
     return matches[0] if matches else None
 
 
@@ -225,6 +235,15 @@ class CertManager:
     def _fallback_marker_path(self, domain: str) -> str:
         return os.path.join(LETSENCRYPT_DIR, f".profile-fallback-{safe_domain_key(domain)}")
 
+    def _account_cli_args(self) -> List[str]:
+        """Pin certbot to the derived account when several dirs exist."""
+        if not acme_account.enabled():
+            return []
+        path = account_file()
+        if not path:
+            return []
+        return ["--account", os.path.basename(os.path.dirname(path))]
+
     def _build_certbot_command(self, action: str, domain: str, email: str,
                                extra_args: Tuple[str, ...] = ()) -> List[str]:
         """Build certbot command using provider configuration."""
@@ -245,6 +264,7 @@ class CertManager:
                     f"--manual-cleanup-hook={hook} cleanup",
                     "--agree-tos", "--no-eff-email",
                 ])
+                base_cmd.extend(self._account_cli_args())
                 # Same optional-contact handling as the plugin path below.
                 if email:
                     base_cmd.extend(["--email", email])
@@ -290,6 +310,7 @@ class CertManager:
         if action == "certonly":
             base_cmd.extend(extra_args)
             base_cmd.extend(self._profile_cli_args())
+            base_cmd.extend(self._account_cli_args())
             base_cmd.extend(["--agree-tos", "--no-eff-email"])
             # The ACME contact address is optional (RFC 8555 section 7.3), and
             # it is published: the account document is served as attestation
@@ -850,6 +871,29 @@ class CertManager:
         """Create the ACME account without issuing, so the CAA can name it
         before the first order."""
         self.last_error_code = EXIT_TRANSIENT
+        if acme_account.enabled():
+            try:
+                key = acme_account.account_key()
+                acme_account.ensure_certbot_account(
+                    LETSENCRYPT_DIR,
+                    acme_server(),
+                    key,
+                    email,
+                    renewal_dir=os.path.join(LETSENCRYPT_DIR, "renewal"),
+                )
+            except subprocess.CalledProcessError as exc:
+                print(f"ACME account key derivation failed: {exc}", file=sys.stderr)
+                return False
+            except Exception as exc:
+                err = str(exc)
+                print(
+                    f"ACME account registration failed: {redact(err)}",
+                    file=sys.stderr,
+                )
+                self.last_error_code, _, _ = classify_acme_error(err)
+                return False
+            print(f"✓ ACME account registered with {acme_server()}")
+            return True
         cmd = self._get_certbot_command() + [
             "register", "--non-interactive", "--agree-tos", "--no-eff-email",
             "--server", acme_server()]
@@ -979,7 +1023,7 @@ def main():
             sys.exit(1)
         print(path)
         return
-    if args.action == "register" and account_file():
+    if args.action == "register" and account_file() and not acme_account.enabled():
         return  # every pass asks; skip loading the provider SDKs
     if args.action == "cert-dir":
         if not args.domain:

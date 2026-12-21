@@ -171,6 +171,7 @@ class EnvTestCase(unittest.TestCase):
         "ACME_DIRECTORY_URL",
         "ACME_PROFILE",
         "DETERMINISTIC_TLS_KEY",
+        "DETERMINISTIC_ACME_ACCOUNT",
         "DSTACK_CERT_STATE_DIR",
     )
 
@@ -609,6 +610,45 @@ class ErrorClassificationTest(EnvTestCase):
             "DNS problem: NXDOMAIN looking up TXT for _acme-challenge.example.com"
         )
         self.assertEqual(code_tr, acme_common.EXIT_ACME_TRANSIENT)
+
+
+class DerivedAccountTest(unittest.TestCase):
+    def setUp(self):
+        self._saved = os.environ.get("DETERMINISTIC_ACME_ACCOUNT")
+        os.environ["DETERMINISTIC_ACME_ACCOUNT"] = "true"
+
+    def tearDown(self):
+        if self._saved is None:
+            os.environ.pop("DETERMINISTIC_ACME_ACCOUNT", None)
+        else:
+            os.environ["DETERMINISTIC_ACME_ACCOUNT"] = self._saved
+
+    def test_register_uses_the_derived_account_key(self):
+        mgr = object.__new__(certman.CertManager)
+        key = object()
+        with mock.patch("acme_account.account_key", return_value=key), mock.patch(
+            "acme_account.ensure_certbot_account", return_value="https://acme.test/acct/1"
+        ) as ensure:
+            self.assertTrue(mgr.register_account("ops@example.com"))
+        ensure.assert_called_once()
+        self.assertEqual(ensure.call_args.args[1], certman.acme_server())
+        self.assertIs(ensure.call_args.args[2], key)
+        self.assertEqual(ensure.call_args.args[3], "ops@example.com")
+
+    def test_certonly_passes_the_derived_account_id(self):
+        path = "/etc/letsencrypt/accounts/example/directory/derivedid/regr.json"
+        with mock.patch("certman.account_file", return_value=path):
+            cmd = _command_manager()._build_certbot_command(
+                "certonly", "a.example.com", ""
+            )
+        self.assertEqual(cmd[cmd.index("--account") + 1], "derivedid")
+
+        os.environ["DELEGATION_ZONE"] = "deleg.example.net"
+        with mock.patch("certman.account_file", return_value=path):
+            cmd = _command_manager()._build_certbot_command(
+                "certonly", "a.example.com", ""
+            )
+        self.assertEqual(cmd[cmd.index("--account") + 1], "derivedid")
 
 
 class NoDuplicateDefinitionsTest(unittest.TestCase):
