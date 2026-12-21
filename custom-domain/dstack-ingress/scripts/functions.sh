@@ -159,6 +159,18 @@ sanitize_boolean() {
     esac
 }
 
+sanitize_tls_key_type() {
+    local candidate="${1:-P-384}"
+    case "${candidate}" in
+        P-256|p-256|P256|p256|EC256|ec256) echo "P-256" ;;
+        P-384|p-384|P384|p384|EC384|ec384) echo "P-384" ;;
+        *)
+            echo "Error: TLS_KEY_TYPE must be P-256 or P-384: $candidate" >&2
+            return 1
+            ;;
+    esac
+}
+
 sanitize_acme_profile() {
     local candidate="$1"
     local name

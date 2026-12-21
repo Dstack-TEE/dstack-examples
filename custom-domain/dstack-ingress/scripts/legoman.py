@@ -144,8 +144,8 @@ def _renewed_marker(domain: str) -> str:
 
 
 def key_type() -> str:
-    """Certificate key type. lego 5.9+ defaults to EC384; pass this always."""
-    return os.environ.get("TLS_KEY_TYPE", "EC256")
+    """lego --key-type. Always passed: v5.9.0 defaulted to EC384."""
+    return "EC256" if deterministic_key.tls_key_type() == "P-256" else "EC384"
 
 
 def apply_dns_credentials() -> None:
