@@ -5,8 +5,6 @@
 # Docker daemon. `host-shell` drops into the host OS itself.
 #
 # This gives full root on the CVM. Development/debugging only.
-# Required in app-compose.json (not this YAML): enable PROXY protocol for
-# port 22 in port_policy. See README.md for the policy and gateway setup.
 services:
   dev-box:
     image: ghcr.io/dstack-tee/dstack-dev-box:sha-3dfef0b@sha256:2d181a490847be88f21fd83f7d6eea50236a3b2e572a00244ab5fa9a63da5d67
@@ -20,6 +18,9 @@ services:
       # they are covered by the measured app-compose. This intentionally
       # invalid placeholder fails closed (as do unset/empty values). See README.
       - SSH_USER_CA_KEYS=ssh-ed25519 AAAA... my-platform-ca
+      # OPTIONAL: see "Real client addresses" in README.md before enabling.
+      # Requires PROXY protocol on port 22 in app-compose.json port_policy.
+      # - SSH_PROXY_PROTOCOL=true
     volumes:
       - /:/host:rslave
       - /var/run/docker.sock:/var/run/docker.sock

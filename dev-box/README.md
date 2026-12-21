@@ -60,9 +60,19 @@ ssh-keygen -s ca_key -I alice -n "$APP_ID" -V +1h ~/.ssh/id_ed25519.pub
 
 Both principals are lowercase hex without `0x`. This writes `~/.ssh/id_ed25519-cert.pub`, which `ssh` presents automatically alongside the key. A certificate stays valid until it expires; keep validity short. An SSH session already open is not closed when its certificate expires.
 
-## Gateway setup
+## Real client addresses (optional)
 
-This version requires a dstack gateway that sends the PROXY protocol on TCP port 22. Set this in the measured **app-compose.json**, not in the service's Docker Compose YAML. Merge the port entry with any existing policy; preserve other ports and `restrict_mode`.
+By default `sshd` listens on port 22 and sees the connecting address of whatever reaches it. Behind the dstack gateway that is the gateway itself, so every user shares one source address. This default works with the gateway disabled and with local port forwarding.
+
+To let `sshd` see the real client address, for `source-address` certificate restrictions, `Match Address` and per-client OpenSSH penalties, opt in with `SSH_PROXY_PROTOCOL=true` in the service's `environment`. The default is `false`.
+
+```yaml
+    environment:
+      - SSH_USER_CA_KEYS=ssh-ed25519 AAAA... my-platform-ca
+      - SSH_PROXY_PROTOCOL=true
+```
+
+In this mode the CVM's port 22 must be exposed through the dstack gateway with PROXY protocol enabled. Set this in the measured **app-compose.json**, not in the service's Docker Compose YAML. Merge the port entry with any existing policy; preserve other ports and `restrict_mode`.
 
 ```json
 {
@@ -72,13 +82,15 @@ This version requires a dstack gateway that sends the PROXY protocol on TCP port
 }
 ```
 
-The gateway opens a new TCP connection to the CVM. Without client address forwarding, OpenSSH's default `PerSourcePenalties` would group all users of that gateway together. On port 22, go-mmproxy accepts PROXY v1 or v2 from the gateway and passes the original client address to the loopback-only SSH server. OpenSSH can then apply the default penalties separately. The address is supplied by the gateway, not cryptographically bound to the certificate. A gateway or upstream load balancer that misreports addresses can still affect logging and rate limits. Certificates remain mandatory.
+Without this policy, or when the gateway is not used, leave `SSH_PROXY_PROTOCOL` unset.
 
-The dev box reads gateway peer IPv4 `/32` addresses from live `dstack-wgN` WireGuard interfaces on startup. It refuses to start without trusted peers. Restart the container after the gateway peer list changes. Plain SSH to port 22 without a PROXY header is not supported, nor is a direct connection from outside the gateway tunnel.
+With the option on, `sshd` moves to `127.0.0.1:2222` and go-mmproxy listens on port 22. It reads the PROXY v1 or v2 header and passes the client address to `sshd`. Port 22 is accepted only from `dstack-wg*` WireGuard interfaces, and the container refuses to start without one. Plain SSH on port 22 without a PROXY header is not supported in this mode. The address is supplied by the gateway, not cryptographically bound to the certificate, so a gateway or load balancer that misreports it can still affect logging and rate limits. Certificates remain mandatory. IPv6 client addresses are not supported.
+
+The container shares the guest network namespace and adds a policy rule and route (priority and table `10222`) and an `INPUT` filter for port 22. Only one dev box per CVM can use this mode; a second one exits at startup.
 
 ## Connect
 
-Reach the service through the dstack gateway by adding this to `~/.ssh/config`:
+`sshd` listens on port `22`. Reach it through the dstack gateway by adding this to `~/.ssh/config`:
 
 ```
 Host my-app
@@ -90,14 +102,6 @@ Use the target instance ID for `<id>` when connecting to one specific CVM. To re
 
 > [!NOTE]
 > On macOS the system `openssl` is LibreSSL, which can time out with this `ProxyCommand`. Install OpenSSL with `brew install openssl` and make sure it's first on your `PATH`.
-
-### Troubleshooting
-
-From a local console or an existing dev-box session, use `host-shell ss -ltn` to check the gateway listener on port 22 and the SSH backend on `127.0.0.1:2222`. From the host network namespace the loopback backend accepts ordinary SSH with a valid certificate; it is not a public port. Check the container log for the certificate ID and the client address. If a connection closes before the SSH banner, check the port policy and WireGuard peer list first.
-
-The container shares the guest network namespace. It reserves policy rule priority and table 10222 for TCP replies from `127.0.0.1:2222` on loopback, and filters port 22 at INPUT. Inspect with `host-shell ip -4 rule show`, `host-shell ip -4 route show table 10222` and `host-shell iptables -S INPUT`. It does not change the main routing table.
-
-**IPv6 client addresses are not supported; Phala Cloud ingress is IPv4-only.** An IPv6 source in the PROXY header is rejected before an SSH banner, not forwarded to another service. Startup logs `ssh gateway: IPv6 client addresses unsupported; rejecting IPv6 PROXY sources via [ff02::1]:0`. A rejected connection logs `failed to establish upstream connection` with `targetAddr` set to `[ff02::1]:0` (an invalid TCP destination).
 
 ## What you get
 
