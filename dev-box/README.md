@@ -130,13 +130,13 @@ The host rootfs is a read-only, dm-verity-protected image, so tools can't be ins
 
 ## Build and pin the image
 
-[`build-dev-box.yml`](../.github/workflows/build-dev-box.yml) builds the image twice on separate runners and publishes only if both OCI manifest digests match. The build uses BuildKit `v0.35.2`, a pinned base image, one Debian snapshot, and exact OpenSSH package versions.
+[`build-dev-box.yml`](../.github/workflows/build-dev-box.yml) builds the image twice on separate runners and publishes only if both OCI manifest digests match. The build uses BuildKit `v0.35.2` (pinned by index digest), a pinned base image, one Debian snapshot, and exact OpenSSH package versions.
 
 To rebuild and compare the digest, run from the repository root with Docker Buildx and Skopeo installed:
 
 ```bash
 docker buildx create --name dev-box-builder --driver docker-container \
-  --driver-opt image=moby/buildkit:v0.35.2 --use
+  --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c --use
 docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=0 \
   --provenance=false --sbom=false --no-cache \
   --output type=oci,dest=dev-box-image.tar,rewrite-timestamp=true dev-box
