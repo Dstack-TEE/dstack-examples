@@ -20,13 +20,28 @@ info=$(curl -sf --retry 30 --retry-all-errors --retry-delay 1 \
   exit 1
 }
 # The app ID is required; an absent or empty instance ID means app-only access.
-principals=$(printf '%s' "$info" | jq -er '.app_id, (.instance_id // empty | select(. != ""))') || {
-  echo "invalid app_id or instance_id in /Info response from $dstack_socket" >&2
-  exit 1
+# Each field fails with its own message so operators can tell which is wrong.
+parse_error="cannot parse the /Info response from $dstack_socket as JSON"
+app_id=$(printf '%s' "$info" | jq -r '.app_id // ""') || { echo "$parse_error" >&2; exit 1; }
+instance_id=$(printf '%s' "$info" | jq -r '.instance_id // ""') || { echo "$parse_error" >&2; exit 1; }
+is_id() {
+  [ "${#1}" -eq 40 ] && case $1 in *[!0-9a-f]*) return 1 ;; esac
 }
-if printf '%s\n' "$principals" | grep -qvE '^[0-9a-f]{40}$'; then
-  echo "invalid app_id or instance_id in /Info response from $dstack_socket" >&2
+if [ -z "$app_id" ]; then
+  echo "app_id is missing or empty in the /Info response from $dstack_socket" >&2
   exit 1
+fi
+if ! is_id "$app_id"; then
+  echo "app_id in the /Info response from $dstack_socket is not a 40-character lowercase hex string" >&2
+  exit 1
+fi
+principals=$app_id
+if [ -n "$instance_id" ]; then
+  if ! is_id "$instance_id"; then
+    echo "instance_id in the /Info response from $dstack_socket is not a 40-character lowercase hex string" >&2
+    exit 1
+  fi
+  principals=$(printf '%s\n%s' "$app_id" "$instance_id")
 fi
 
 ca_file=$ssh_config_dir/user_ca_keys

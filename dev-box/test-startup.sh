@@ -83,20 +83,23 @@ expect_failure 'non-ed25519 CA' "$rsa_key" "$default_response" 0
 expect_failure 'duplicate key type' "ssh-ed25519 $ca_key" "$default_response" 0
 expect_failure 'prefixed RSA key' "ssh-ed25519 $rsa_key" "$default_response" 0
 expect_failure 'missing app ID' "$ca_key" '{"instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
-grep -q 'app_id' "$tmp/failure.out"
+grep -Fq 'app_id is missing or empty' "$tmp/failure.out"
 expect_failure 'empty app ID' "$ca_key" '{"app_id":"","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
-grep -q 'app_id' "$tmp/failure.out"
+grep -Fq 'app_id is missing or empty' "$tmp/failure.out"
 expect_failure 'malformed app ID' "$ca_key" '{"app_id":"not-an-app-id","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
-grep -q 'app_id' "$tmp/failure.out"
+grep -Fq 'app_id in the /Info response' "$tmp/failure.out"
 expect_failure 'multiline app ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef0123\n4567","instance_id":"abcdef0123456789abcdef0123456789abcdef01"}' 0
-grep -q 'app_id' "$tmp/failure.out"
+grep -Fq 'app_id in the /Info response' "$tmp/failure.out"
 # Missing and empty instance IDs are supported app-only startup modes.
 # Present malformed values remain fatal.
 expect_failure 'malformed instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"instance-id"}' 0
-grep -q 'instance_id' "$tmp/failure.out"
+grep -Fq 'instance_id in the /Info response' "$tmp/failure.out"
 expect_failure 'multiline instance ID' "$ca_key" '{"app_id":"0123456789abcdef0123456789abcdef01234567","instance_id":"abcdef0123456789abcdef0123456789abcd\n ef01"}' 0
-grep -q 'instance_id' "$tmp/failure.out"
+grep -Fq 'instance_id in the /Info response' "$tmp/failure.out"
 expect_failure 'failed curl with partial valid response' "$ca_key" "$default_response" 22
+grep -Fq 'cannot read app_id and instance_id' "$tmp/failure.out"
+expect_failure 'non-JSON response' "$ca_key" 'not json' 0
+grep -Fq 'cannot parse the /Info response' "$tmp/failure.out"
 
 # Startup writes both supported scopes. The sibling ID is deliberately not
 # written; actual sshd certificate acceptance is tested by test-certificate-principals.sh.
