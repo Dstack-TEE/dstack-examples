@@ -12,7 +12,7 @@ Add the `dev-box` service from [`docker-compose.yaml`](./docker-compose.yaml) ne
 ```yaml
 services:
   dev-box:
-    image: ghcr.io/dstack-tee/dstack-dev-box:sha-7725235@sha256:0dc661ea51fcbd70007d117b9e60883d9a96bac510a80683f5bdd6b7947b0291
+    image: ghcr.io/dstack-tee/dstack-dev-box:sha-77bfe24@sha256:553da65333c1d12e94a5d8c21d1e9f5481903cd056fad8cf737a4fd88e08c790
     restart: unless-stopped
     privileged: true
     pid: host
@@ -128,10 +128,23 @@ The host rootfs is a read-only, dm-verity-protected image, so tools can't be ins
 
 [`host-shell`](./host-shell) runs `nsenter --target 1 --all --root`, joining every namespace of host PID 1 and its root directory. Its shell is the host's own `/bin/bash`, with no dev box tools.
 
-## Build your own image
+## Build and pin the image
 
-The compose file pins `ghcr.io/dstack-tee/dstack-dev-box` by digest, so the attested `app-compose` identifies the exact image. It's built from this directory by [`build-dev-box.yml`](../.github/workflows/build-dev-box.yml), which tags each `main` build `sha-<commit>` and `latest`. To add packages, edit the [`Dockerfile`](./Dockerfile), push the image to a registry, and change `image:`. For a quick test, [ttl.sh](https://ttl.sh) holds anonymous images for up to 24 hours:
+[`build-dev-box.yml`](../.github/workflows/build-dev-box.yml) builds the image twice on separate runners and publishes only if both OCI manifest digests match. The build uses BuildKit `v0.35.2` (pinned by index digest), a pinned base image, one Debian snapshot, and exact OpenSSH package versions.
+
+To rebuild and compare the digest, run from the repository root with Docker Buildx and Skopeo installed:
 
 ```bash
-docker buildx build --platform linux/amd64 -t ttl.sh/my-dev-box:24h --push .
+docker buildx create --name dev-box-builder --driver docker-container \
+  --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c --use
+docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=0 \
+  --provenance=false --sbom=false --no-cache \
+  --output type=oci,dest=dev-box-image.tar,rewrite-timestamp=true dev-box
+skopeo inspect --raw oci-archive:dev-box-image.tar | skopeo manifest-digest /dev/stdin
+```
+
+After the branch build has published, obtain the published image digest from its verified OCI digest in the workflow log. Update the image reference in both [`docker-compose.yaml`](./docker-compose.yaml) and this README to `ghcr.io/dstack-tee/dstack-dev-box:sha-<commit>@sha256:<published-digest>`. Do not guess or copy a locally invented digest: the reference must use the digest of the published image. For a quick, non-attested test, [ttl.sh](https://ttl.sh) holds anonymous images for up to 24 hours:
+
+```bash
+docker buildx build --platform linux/amd64 -t ttl.sh/my-dev-box:24h --push dev-box
 ```
