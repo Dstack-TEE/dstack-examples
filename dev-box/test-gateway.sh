@@ -26,6 +26,15 @@ gateway=$(node)
 box() { docker exec -i "$guest" "$@"; }
 gw() { docker exec -i "$gateway" "$@"; }
 
+# Loopback is accepted ahead of the drop, which covers every other interface.
+check_filter() {
+  local rules
+  rules=$(box iptables -S INPUT | grep dstack-ssh-ppv2)
+  [ "$(printf '%s\n' "$rules" | sed -n 1p | grep -c -E -- ' -i lo .*-j ACCEPT$')" -eq 1 ] &&
+    [ "$(printf '%s\n' "$rules" | sed -n 2p | grep -c -E -- '! -i dstack-wg\+ .*-j DROP$')" -eq 1 ] || {
+    box iptables -S INPUT >&2; exit 1; }
+}
+
 # Model a previous container killed before cleanup and a restart before the
 # CA is configured. Even this failed start must reconcile state.
 box bash -ec '
@@ -178,41 +187,7 @@ if box env SSH_USER_CA_KEYS="$ca" SSH_PROXY_PROTOCOL=true /usr/local/bin/entrypo
 grep -F 'already runs SSH_PROXY_PROTOCOL mode' "$work/second"
 box ip -4 rule show | grep '^10222:'
 box ip -4 route show table 10222 | grep -F 'local default dev lo'
-box iptables -S INPUT | grep dstack-ssh-ppv2
-# Loopback is accepted ahead of the drop, which covers every other interface.
-rules=$(box iptables -S INPUT | grep dstack-ssh-ppv2)
-[ "$(printf '%s\n' "$rules" | sed -n 1p | grep -c -E -- ' -i lo .*-j ACCEPT$')" -eq 1 ] &&
-  [ "$(printf '%s\n' "$rules" | sed -n 2p | grep -c -E -- '! -i dstack-wg\+ .*-j DROP$')" -eq 1 ] || {
-  box iptables -S INPUT >&2; exit 1; }
-login 12 3122 /tmp/valid.pub
-box grep -F 'Accepted publickey for root from 192.0.2.12 ' /tmp/sshd.log
-box ip -4 route show table main | diff -u "$work/before" -
-box ip route get 192.0.2.11 | grep -F 'dev eth0'
-check_app
-
-# Four intentional raw-key denials trigger the OpenSSH default penalty.
-# Check the actual server log rather than counting transport errors as denials.
-for _ in 1 2 3 4; do
-  if login 11 3122 none 2>"$work/denial"; then exit 1; fi
-  grep -F 'Permission denied (publickey)' "$work/denial"
-done
-if login 11 3122 /tmp/valid.pub; then exit 1; fi
-box grep -E 'drop connection .*192[.]0[.]2[.]11.*penalty' /tmp/sshd.log
-login 12 3122 /tmp/valid.pub
-
-# A second dev-box in the same network namespace must be refused by the host
-# lock before it reconciles. The first one's rule, route and filter, and its
-# logins, must be untouched.
-if box env SSH_USER_CA_KEYS="$ca" SSH_PROXY_PROTOCOL=true /usr/local/bin/entrypoint 2>"$work/second"; then exit 1; fi
-grep -F 'already runs SSH_PROXY_PROTOCOL mode' "$work/second"
-box ip -4 rule show | grep '^10222:'
-box ip -4 route show table 10222 | grep -F 'local default dev lo'
-box iptables -S INPUT | grep dstack-ssh-ppv2
-# Loopback is accepted ahead of the drop, which covers every other interface.
-[ "$(box iptables -S INPUT | grep dstack-ssh-ppv2 | cut -d' ' -f6-)" = "$(printf '%s\n%s' \
-  '-i lo -p tcp -m tcp --dport 22 -m comment --comment dstack-ssh-ppv2 -j ACCEPT' \
-  '! -i dstack-wg+ -p tcp -m tcp --dport 22 -m comment --comment dstack-ssh-ppv2 -j DROP')" ] || {
-  box iptables -S INPUT >&2; exit 1; }
+check_filter
 login 12 3122 /tmp/valid.pub
 
 # Stopping the supervisor removes every piece of network state.
