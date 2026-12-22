@@ -211,7 +211,10 @@ fi
 TEST_WG_INTERFACES='dstack-wg0' run_mode true || true
 grep -Fxq 'sshd -D -e -p 2222 -o ListenAddress=127.0.0.1' "$mode/calls"
 grep -Eq '^go-mmproxy -l 0\.0\.0\.0:22 -4 127\.0\.0\.1:2222 ' "$mode/calls"
-grep -Eq '^iptables .* -I INPUT 1 .*dstack-wg\+' "$mode/calls"
+grep -Eq '^iptables .* -I INPUT 1 .*dstack-wg\+.* -j DROP$' "$mode/calls"
+grep -Eq '^iptables .* -I INPUT 1 .* -i lo .* -j ACCEPT$' "$mode/calls"
+# The loopback accept is inserted last, so it sits ahead of the drop.
+[ "$(grep -n '^iptables .* -I INPUT 1' "$mode/calls" | tail -1 | grep -c ' -i lo ')" -eq 1 ]
 if grep -q 'allowed-subnets' "$mode/calls"; then
   echo 'proxy mode must not restrict peers in go-mmproxy' >&2
   exit 1

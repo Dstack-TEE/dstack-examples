@@ -47,7 +47,11 @@ flock -n 9 || fail 'another dev-box on this host already runs SSH_PROXY_PROTOCOL
 rule=(priority "$rule_priority" protocol "$owner_proto" iif lo from 127.0.0.1/32
       ipproto tcp sport "$sshd_port" lookup "$route_table")
 route=(local default dev lo table "$route_table" proto "$owner_proto")
-filter=(-p tcp --dport 22 '!' -i 'dstack-wg+' -m comment --comment dstack-ssh-ppv2 -j DROP)
+# iptables accepts one -i per rule, so "not wg and not lo" takes two rules:
+# loopback is accepted first, then every other non-wg interface is dropped.
+tag=(-m comment --comment dstack-ssh-ppv2)
+filter_lo=(-p tcp --dport 22 -i lo "${tag[@]}" -j ACCEPT)
+filter_drop=(-p tcp --dport 22 '!' -i 'dstack-wg+' "${tag[@]}" -j DROP)
 # Missing entries are normal on a clean boot. Do not silently ignore
 # permission, netlink or xtables errors when reconciling the host namespace.
 delete_ip() {
@@ -59,22 +63,27 @@ delete_ip() {
   echo "ssh gateway: ip $* failed: $message" >&2
   return 1
 }
-remove_network() {
-  local rc=0 check
-  delete_ip rule del "${rule[@]}" || rc=1
-  delete_ip route del "${route[@]}" || rc=1
+delete_filter() {
+  local check
   while :; do
-    if iptables -w 5 -C INPUT "${filter[@]}" 2>/dev/null; then
-      iptables -w 5 -D INPUT "${filter[@]}" || return 1
+    if iptables -w 5 -C INPUT "$@" 2>/dev/null; then
+      iptables -w 5 -D INPUT "$@" || return 1
     else
       check=$?
       if (( check != 1 )); then
         echo "ssh gateway: firewall check failed (status $check)" >&2
         return 1
       fi
-      break
+      return 0
     fi
   done
+}
+remove_network() {
+  local rc=0
+  delete_ip rule del "${rule[@]}" || rc=1
+  delete_ip route del "${route[@]}" || rc=1
+  delete_filter "${filter_lo[@]}" || rc=1
+  delete_filter "${filter_drop[@]}" || rc=1
   return "$rc"
 }
 reconcile() {
@@ -103,7 +112,7 @@ trap cleanup EXIT
 reconcile || fail 'could not clean up gateway network state'
 /usr/local/sbin/prepare-ssh
 
-# The firewall rule below drops port 22 from every interface but dstack-wg*.
+# The firewall rules below drop port 22 from every interface but dstack-wg* and lo.
 # WireGuard only delivers a packet whose source is inside the sending peer's
 # AllowedIPs, so that rule already proves the sender is a gateway peer, even
 # as dstack refreshes the peer list at runtime.
@@ -127,7 +136,8 @@ ip -4 rule add "${rule[@]}"
 readonly reject_v6='[ff02::1]:0'
 echo "ssh gateway: IPv6 client addresses unsupported; rejecting IPv6 PROXY sources via $reject_v6" >&2
 
-iptables -w 5 -I INPUT 1 "${filter[@]}"
+iptables -w 5 -I INPUT 1 "${filter_drop[@]}"
+iptables -w 5 -I INPUT 1 "${filter_lo[@]}"
 
 "$bin" -l "$listen" -4 "$sshd_target" -6 "$reject_v6" -p tcp -v 1 9>&- &
 mmproxy_pid=$!

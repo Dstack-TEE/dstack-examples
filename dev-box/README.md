@@ -84,7 +84,7 @@ In this mode the CVM's port 22 must be exposed through the dstack gateway with P
 
 Without this policy, or when the gateway is not used, leave `SSH_PROXY_PROTOCOL` unset.
 
-With the option on, `sshd` moves to `127.0.0.1:2222` and go-mmproxy listens on port 22. It reads the PROXY v1 or v2 header and passes the client address to `sshd`. Port 22 is accepted only from `dstack-wg*` WireGuard interfaces, and the container refuses to start without one. Plain SSH on port 22 without a PROXY header is not supported in this mode. The address is supplied by the gateway, not cryptographically bound to the certificate, so a gateway or load balancer that misreports it can still affect logging and rate limits. Certificates remain mandatory. IPv6 client addresses are not supported.
+With the option on, `sshd` moves to `127.0.0.1:2222` and go-mmproxy listens on port 22. It reads the PROXY v1 or v2 header and passes the client address to `sshd`. Port 22 is accepted only from `dstack-wg*` WireGuard interfaces and loopback, and the container refuses to start without one. Plain SSH on port 22 without a PROXY header is not supported in this mode. The address is supplied by the gateway, not cryptographically bound to the certificate, so a gateway or load balancer that misreports it can still affect logging and rate limits. Certificates remain mandatory. IPv6 client addresses are not supported.
 
 The container shares the guest network namespace and adds a policy rule and route (priority and table `10222`) and an `INPUT` filter for port 22. Only one dev box per CVM can use this mode; a second one exits at startup.
 
