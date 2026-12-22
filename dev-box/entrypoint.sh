@@ -1,79 +1,152 @@
-#!/bin/sh
-# SSH access is certificate-only. The CA public key(s) must be written
-# literally in app-compose so they are covered by the compose hash.
-set -eu
+#!/bin/bash
+# Default: certificate-only sshd on port 22, nothing else.
+# SSH_PROXY_PROTOCOL=true: sshd moves to loopback and go-mmproxy listens on
+# port 22 for PROXY protocol from the dstack gateway, so sshd sees the real
+# client address (source-address certificates, Match Address, per-client
+# penalties). The go-mmproxy build is pinned (2.2.1-2+b3).
+set -Eeuo pipefail
 
-ssh_config_dir=/etc/ssh
-host_keys_dir=/etc/ssh/host-keys
-run_dir=/run/sshd
-dstack_socket=/var/run/dstack.sock
+case ${SSH_PROXY_PROTOCOL:-false} in
+  true) ;;
+  false|'')
+    /usr/local/sbin/prepare-ssh
+    exec /usr/sbin/sshd -D -e ;;
+  *)
+    echo "SSH_PROXY_PROTOCOL must be 'true' or 'false'" >&2
+    exit 1 ;;
+esac
 
-if [ -z "${SSH_USER_CA_KEYS:-}" ] || ! printf '%s' "$SSH_USER_CA_KEYS" | grep -q '[^[:space:]]'; then
-  echo "SSH_USER_CA_KEYS must contain at least one SSH CA public key" >&2
-  exit 1
-fi
+readonly listen='0.0.0.0:22'
+readonly sshd_target='127.0.0.1:2222'
+readonly sshd_port=2222
+readonly rule_priority=10222
+readonly route_table=10222
+readonly owner_proto=242
+readonly bin=/usr/bin/go-mmproxy
+# dev-box instances share the host network namespace, so the lock that guards
+# the rule, route and filter below must live on the host, not in a per-project
+# volume. /host/run is the host's /run, mounted by the compose file's /:/host.
+readonly lock_file=/host/run/dev-box-ssh-gateway.lock
 
-# /Info comes from the guest agent inside the same TEE, which is trusted.
-info=$(curl -sf --retry 30 --retry-all-errors --retry-delay 1 \
-  --unix-socket "$dstack_socket" http://localhost/Info) || {
-  echo "cannot read app_id and instance_id from $dstack_socket" >&2
-  exit 1
+fail() { echo "ssh gateway: $*" >&2; exit 1; }
+for cmd in ip wg jq flock iptables; do command -v "$cmd" >/dev/null || fail "$cmd is required"; done
+[[ -x $bin ]] || fail "missing pinned go-mmproxy at $bin"
+[[ -d ${lock_file%/*} ]] || fail "${lock_file%/*} is missing; mount the host root at /host"
+# Held until this process exits (fd 9 is closed for the children below). The
+# lock is taken before anything is reconciled or trapped, so a second
+# instance exits here without touching the first one's network state.
+exec 9>"$lock_file"
+flock -n 9 || fail 'another dev-box on this host already runs SSH_PROXY_PROTOCOL mode'
+
+# Setup and teardown use the same selectors, and every one of them carries
+# this feature's tag (policy-rule protocol and route proto 242, the iptables
+# comment). Holding the lock means no live owner exists, so tagged state
+# found at startup was left by a killed run and is safe to remove. Untagged
+# state is never deleted: a foreign rule or route on our priority or table
+# fails the startup check below.
+rule=(priority "$rule_priority" protocol "$owner_proto" iif lo from 127.0.0.1/32
+      ipproto tcp sport "$sshd_port" lookup "$route_table")
+route=(local default dev lo table "$route_table" proto "$owner_proto")
+# iptables accepts one -i per rule, so "not wg and not lo" takes two rules:
+# loopback is accepted first, then every other non-wg interface is dropped.
+tag=(-m comment --comment dstack-ssh-ppv2)
+filter_lo=(-p tcp --dport 22 -i lo "${tag[@]}" -j ACCEPT)
+filter_drop=(-p tcp --dport 22 '!' -i 'dstack-wg+' "${tag[@]}" -j DROP)
+# Missing entries are normal on a clean boot. Do not silently ignore
+# permission, netlink or xtables errors when reconciling the host namespace.
+delete_ip() {
+  local message
+  if message=$(LC_ALL=C ip -4 "$@" 2>&1); then return 0; fi
+  case "$message" in
+    *'No such file or directory'*|*'No such process'*|*'FIB table does not exist'*) return 0 ;;
+  esac
+  echo "ssh gateway: ip $* failed: $message" >&2
+  return 1
 }
-# The app ID is required; an absent or empty instance ID means app-only access.
-# Each field fails with its own message so operators can tell which is wrong.
-parse_error="cannot parse the /Info response from $dstack_socket as JSON"
-app_id=$(printf '%s' "$info" | jq -r '.app_id // ""') || { echo "$parse_error" >&2; exit 1; }
-instance_id=$(printf '%s' "$info" | jq -r '.instance_id // ""') || { echo "$parse_error" >&2; exit 1; }
-is_id() {
-  [ "${#1}" -eq 40 ] && case $1 in *[!0-9a-f]*) return 1 ;; esac
+delete_filter() {
+  local check
+  while :; do
+    if iptables -w 5 -C INPUT "$@" 2>/dev/null; then
+      iptables -w 5 -D INPUT "$@" || return 1
+    else
+      check=$?
+      if (( check != 1 )); then
+        echo "ssh gateway: firewall check failed (status $check)" >&2
+        return 1
+      fi
+      return 0
+    fi
+  done
 }
-if [ -z "$app_id" ]; then
-  echo "app_id is missing or empty in the /Info response from $dstack_socket" >&2
-  exit 1
-fi
-if ! is_id "$app_id"; then
-  echo "app_id in the /Info response from $dstack_socket is not a 40-character lowercase hex string" >&2
-  exit 1
-fi
-principals=$app_id
-if [ -n "$instance_id" ]; then
-  if ! is_id "$instance_id"; then
-    echo "instance_id in the /Info response from $dstack_socket is not a 40-character lowercase hex string" >&2
-    exit 1
-  fi
-  principals=$(printf '%s\n%s' "$app_id" "$instance_id")
-fi
+remove_network() {
+  local rc=0
+  delete_ip rule del "${rule[@]}" || rc=1
+  delete_ip route del "${route[@]}" || rc=1
+  delete_filter "${filter_lo[@]}" || rc=1
+  delete_filter "${filter_drop[@]}" || rc=1
+  return "$rc"
+}
+reconcile() {
+  remove_network || remove_network
+}
+mmproxy_pid=''
+sshd_pid=''
+# shellcheck disable=SC2329  # Invoked by the EXIT trap.
+cleanup() {
+  trap - EXIT
+  trap '' HUP INT TERM
+  for pid in "$sshd_pid" "$mmproxy_pid"; do
+    [[ -n $pid ]] || continue
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  local network_status=0
+  reconcile || network_status=$?
+  (( network_status == 0 )) || fail 'could not clean up gateway network state'
+}
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap cleanup EXIT
+# A failed CA or guest-agent check must not leave a previous run's rules.
+reconcile || fail 'could not clean up gateway network state'
+/usr/local/sbin/prepare-ssh
 
-ca_file=$ssh_config_dir/user_ca_keys
-ca_count=0
-# Fingerprinting a whole line can treat a malformed first field as options.
-# Only validate the declared key type and its immediately following blob.
-while read -r key_type blob _; do
-  [ -n "$key_type" ] || continue
-  if [ "$key_type" != ssh-ed25519 ] ||
-     ! printf '%s %s\n' "$key_type" "$blob" | ssh-keygen -l -f - >/dev/null 2>&1; then
-    echo "SSH_USER_CA_KEYS entries must be usable ed25519 public keys" >&2
-    exit 1
-  fi
-  ca_count=$((ca_count + 1))
-done <<EOF
-$SSH_USER_CA_KEYS
-EOF
-if [ "$ca_count" -eq 0 ]; then
-  echo "SSH_USER_CA_KEYS must contain at least one SSH CA public key" >&2
-  exit 1
-fi
+# The firewall rules below drop port 22 from every interface but dstack-wg* and lo.
+# WireGuard only delivers a packet whose source is inside the sending peer's
+# AllowedIPs, so that rule already proves the sender is a gateway peer, even
+# as dstack refreshes the peer list at runtime.
+[[ " $(wg show interfaces) " == *' dstack-wg'* ]] ||
+  fail 'SSH_PROXY_PROTOCOL=true needs a dstack WireGuard interface (dstack-wg*), but none is up; unset it to serve plain sshd on port 22'
 
-printf '%s\n' "$SSH_USER_CA_KEYS" > "$ca_file"
-printf '%s\n' "$principals" > "$ssh_config_dir/auth_principals"
-instance_principal=$(printf '%s\n' "$principals" | sed -n '2p')
-if [ -z "$instance_principal" ]; then
-  echo 'no instance ID; accepting app-scoped certificates only' >&2
-else
-  echo "SSH: accepting app and instance certificates from $ca_count CA key(s)" >&2
-fi
+# A foreign lookup of our table would redirect unrelated traffic.
+rules=$(ip -4 -N -j rule show)
+jq -e --argjson p "$rule_priority" --arg t "$route_table" \
+  'all(.[]; .priority != $p and (.table | tostring) != $t)' <<<"$rules" >/dev/null ||
+  fail "conflicting IPv4 policy rule for priority or table $rule_priority"
+ip -4 -N -j route show table all | jq -e --arg t "$route_table" \
+  'all(.[]; (.table | tostring) != $t)' >/dev/null || fail "conflicting routes in IPv4 policy table $route_table"
+ip -4 route add "${route[@]}"
+ip -4 rule add "${rule[@]}"
 
-key=$host_keys_dir/ssh_host_ed25519_key
-[ -f "$key" ] || ssh-keygen -q -t ed25519 -N '' -f "$key"
-install -d -m 755 "$run_dir"
-exec /usr/sbin/sshd -D -e
+# go-mmproxy has no "disable IPv6" flag and defaults its IPv6 backend to
+# [::1]:443. Point it at a destination that cannot connect (TCP port 0 on a
+# multicast address) so an IPv6 client address in a PROXY header is dropped
+# instead of reaching another local service. The gateway is IPv4-only.
+readonly reject_v6='[ff02::1]:0'
+echo "ssh gateway: IPv6 client addresses unsupported; rejecting IPv6 PROXY sources via $reject_v6" >&2
+
+iptables -w 5 -I INPUT 1 "${filter_drop[@]}"
+iptables -w 5 -I INPUT 1 "${filter_lo[@]}"
+
+"$bin" -l "$listen" -4 "$sshd_target" -6 "$reject_v6" -p tcp -v 1 9>&- &
+mmproxy_pid=$!
+/usr/sbin/sshd -D -e -p "$sshd_port" -o ListenAddress=127.0.0.1 9>&- &
+sshd_pid=$!
+# Even a zero exit (e.g. go-mmproxy 2.2.1 failing to bind) is unexpected.
+status=0
+wait -n -p exited "$mmproxy_pid" "$sshd_pid" || status=$?
+if [[ ${exited:-} == "$mmproxy_pid" ]]; then mmproxy_pid=''; else sshd_pid=''; fi
+echo "ssh gateway: listener exited unexpectedly (status $status)" >&2
+if (( status == 0 )); then exit 1; fi
+exit "$status"

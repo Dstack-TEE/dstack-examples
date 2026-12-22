@@ -12,7 +12,7 @@ This is a certificate-only major version. `SSH_USER_CA_KEYS` must be set to one 
 ```yaml
 services:
   dev-box:
-    image: ghcr.io/dstack-tee/dstack-dev-box:sha-bcc4e6b@sha256:386bb9f56e4c5574f43a36a5214bdda43d2451857e2d5011602bde8e4717a24f
+    image: ghcr.io/dstack-tee/dstack-dev-box:sha-3dfef0b@sha256:2d181a490847be88f21fd83f7d6eea50236a3b2e572a00244ab5fa9a63da5d67
     restart: unless-stopped
     privileged: true
     pid: host
@@ -60,9 +60,37 @@ ssh-keygen -s ca_key -I alice -n "$APP_ID" -V +1h ~/.ssh/id_ed25519.pub
 
 Both principals are lowercase hex without `0x`. This writes `~/.ssh/id_ed25519-cert.pub`, which `ssh` presents automatically alongside the key. A certificate stays valid until it expires; keep validity short. An SSH session already open is not closed when its certificate expires.
 
+## Real client addresses (optional)
+
+By default `sshd` listens on port 22 and sees the connecting address of whatever reaches it. Behind the dstack gateway that is the gateway itself, so every user shares one source address. This default works with the gateway disabled and with local port forwarding.
+
+To let `sshd` see the real client address, for `source-address` certificate restrictions, `Match Address` and per-client OpenSSH penalties, opt in with `SSH_PROXY_PROTOCOL=true` in the service's `environment`. The default is `false`.
+
+```yaml
+    environment:
+      - SSH_USER_CA_KEYS=ssh-ed25519 AAAA... my-platform-ca
+      - SSH_PROXY_PROTOCOL=true
+```
+
+In this mode the CVM's port 22 must be exposed through the dstack gateway with PROXY protocol enabled. Set this in the measured **app-compose.json**, not in the service's Docker Compose YAML. Merge the port entry with any existing policy; preserve other ports and `restrict_mode`.
+
+```json
+{
+  "port_policy": {
+    "ports": [{ "port": 22, "pp": true }]
+  }
+}
+```
+
+Without this policy, or when the gateway is not used, leave `SSH_PROXY_PROTOCOL` unset.
+
+With the option on, `sshd` moves to `127.0.0.1:2222` and go-mmproxy listens on port 22. It reads the PROXY v1 or v2 header and passes the client address to `sshd`. Port 22 is accepted only from `dstack-wg*` WireGuard interfaces and loopback, and the container refuses to start without one. Plain SSH on port 22 without a PROXY header is not supported in this mode. The address is supplied by the gateway, not cryptographically bound to the certificate, so a gateway or load balancer that misreports it can still affect logging and rate limits. Certificates remain mandatory. IPv6 client addresses are not supported.
+
+The container shares the guest network namespace and adds a policy rule and route (priority and table `10222`) and an `INPUT` filter for port 22. Only one dev box per CVM can use this mode; a second one exits at startup.
+
 ## Connect
 
-`sshd` listens on port `22`, the same as the 0.5.x dev image. Reach it through the dstack-gateway by adding this to `~/.ssh/config`:
+`sshd` listens on port `22`. Reach it through the dstack gateway by adding this to `~/.ssh/config`:
 
 ```
 Host my-app
@@ -107,7 +135,7 @@ The host rootfs is a read-only, dm-verity-protected image, so tools can't be ins
 
 ## Build and pin the image
 
-[`build-dev-box.yml`](../.github/workflows/build-dev-box.yml) builds the image twice on separate runners and publishes only if both OCI manifest digests match. The build uses BuildKit `v0.35.2` (pinned by index digest), a pinned base image, one Debian snapshot, and exact OpenSSH package versions.
+[`build-dev-box.yml`](../.github/workflows/build-dev-box.yml) builds the image twice on separate runners and publishes only if both OCI manifest digests match. The build uses BuildKit `v0.35.2` (pinned by index digest), a pinned base image, one Debian snapshot, and exact package versions for OpenSSH and go-mmproxy.
 
 To rebuild and compare the digest, run from the repository root with Docker Buildx and Skopeo installed:
 
