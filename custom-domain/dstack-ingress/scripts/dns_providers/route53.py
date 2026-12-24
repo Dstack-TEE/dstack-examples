@@ -176,10 +176,6 @@ class Route53DNSProvider(DNSProvider):
                     if record_type and record_type_str != record_type.value:
                         continue
 
-                    # Parse record content
-                    content = ""
-                    data = None
-
                     if record_type_str == "CAA":
                         # CAA records have special format
                         if "ResourceRecords" in record_set:
@@ -190,35 +186,51 @@ class Route53DNSProvider(DNSProvider):
                                 flags = int(parts[0])
                                 tag = parts[1]
                                 value = parts[2].strip('"')
-                                content = caa_value
-                                data = {"flags": flags, "tag": tag, "value": value}
+                                records.append(
+                                    DNSRecord(
+                                        id=f"{record_name}:{record_type_str}",
+                                        name=name,
+                                        type=RecordType.CAA,
+                                        content=caa_value,
+                                        ttl=record_set.get("TTL", 60),
+                                        data={
+                                            "flags": flags,
+                                            "tag": tag,
+                                            "value": value,
+                                        },
+                                    )
+                                )
+                        continue
+
+                    if "ResourceRecords" in record_set:
+                        rr_values = record_set["ResourceRecords"]
+                    elif "AliasTarget" in record_set:
+                        rr_values = [
+                            {
+                                "Value": record_set["AliasTarget"]["DNSName"].rstrip(
+                                    "."
+                                )
+                            }
+                        ]
                     else:
-                        # Standard records
-                        if "ResourceRecords" in record_set:
-                            # Get first record value (multiple values would need separate DNSRecord objects)
-                            content = record_set["ResourceRecords"][0]["Value"]
-                            # Remove quotes from TXT records
-                            if record_type_str == "TXT":
-                                content = content.strip('"')
-                        elif "AliasTarget" in record_set:
-                            # Alias record (Route53 specific)
-                            content = record_set["AliasTarget"]["DNSName"].rstrip(".")
+                        continue
 
-                    # Route53 doesn't have persistent record IDs, use name+type as identifier
-                    record_id = f"{record_name}:{record_type_str}"
-
-                    records.append(
-                        DNSRecord(
-                            id=record_id,
-                            name=name,  # Return original name without trailing dot
-                            type=RecordType(record_type_str),
-                            content=content,
-                            ttl=record_set.get("TTL", 60),
-                            proxied=False,  # Route53 doesn't have proxy feature
-                            priority=None,  # Would be in record value for MX/SRV
-                            data=data,
+                    for rr in rr_values:
+                        content = rr["Value"]
+                        if record_type_str == "TXT":
+                            content = content.strip('"')
+                            record_id = f"{record_name}:{record_type_str}:{content}"
+                        else:
+                            record_id = f"{record_name}:{record_type_str}"
+                        records.append(
+                            DNSRecord(
+                                id=record_id,
+                                name=name,
+                                type=RecordType(record_type_str),
+                                content=content,
+                                ttl=record_set.get("TTL", 60),
+                            )
                         )
-                    )
 
             return records
 
@@ -244,6 +256,19 @@ class Route53DNSProvider(DNSProvider):
         else:
             record_value = record.content
 
+        ttl = record.ttl
+        resource_records = [{"Value": record_value}]
+        if record.type == RecordType.TXT:
+            # Route53 keys TXT by name, so UPSERT of one value would wipe
+            # another replica's in-flight challenge. Merge instead.
+            existing = self._find_record_set(hosted_zone_id, normalized_name, "TXT")
+            if existing:
+                ttl = existing.get("TTL", ttl)
+                values = [rr["Value"] for rr in existing.get("ResourceRecords", [])]
+                if not any(v.strip('"') == record.content.strip('"') for v in values):
+                    values = values + [record_value]
+                resource_records = [{"Value": v} for v in values]
+
         # Prepare change batch
         change_batch = {
             "Changes": [
@@ -252,8 +277,8 @@ class Route53DNSProvider(DNSProvider):
                     "ResourceRecordSet": {
                         "Name": normalized_name,
                         "Type": record.type.value,
-                        "TTL": record.ttl,
-                        "ResourceRecords": [{"Value": record_value}],
+                        "TTL": ttl,
+                        "ResourceRecords": resource_records,
                     },
                 }
             ]
@@ -284,7 +309,7 @@ class Route53DNSProvider(DNSProvider):
         """Delete a DNS record.
 
         Args:
-            record_id: Format is "name:type" since Route53 doesn't have persistent IDs
+            record_id: "name:type" or, for one TXT value, "name:type:content"
             domain: The domain name (for zone lookup)
         """
         hosted_zone_id = self._ensure_hosted_zone_id(domain)
@@ -295,10 +320,14 @@ class Route53DNSProvider(DNSProvider):
             )
             return False
 
-        # Parse record_id to get name and type
-        try:
-            record_name, record_type = record_id.split(":", 1)
-        except ValueError:
+        # Parse record_id to get name and type, and an optional TXT value.
+        parts = record_id.split(":", 2)
+        if len(parts) == 2:
+            record_name, record_type = parts
+            content = None
+        elif len(parts) == 3:
+            record_name, record_type, content = parts
+        else:
             print(f"Invalid record_id format: {record_id}", file=sys.stderr)
             return False
 
@@ -312,12 +341,50 @@ class Route53DNSProvider(DNSProvider):
                 print(f"Record not found: {record_id}", file=sys.stderr)
                 return False
 
-            # Prepare DELETE change batch with exact record details
-            change_batch = {
-                "Changes": [
-                    {"Action": "DELETE", "ResourceRecordSet": record_set_to_delete}
+            if content is not None and record_type == "TXT":
+                values = [
+                    rr["Value"]
+                    for rr in record_set_to_delete.get("ResourceRecords", [])
                 ]
-            }
+                remaining = [v for v in values if v.strip('"') != content.strip('"')]
+                if remaining == values:
+                    print(f"Record not found: {record_id}", file=sys.stderr)
+                    return False
+                if remaining:
+                    change_batch = {
+                        "Changes": [
+                            {
+                                "Action": "UPSERT",
+                                "ResourceRecordSet": {
+                                    "Name": record_set_to_delete["Name"],
+                                    "Type": "TXT",
+                                    "TTL": record_set_to_delete.get("TTL", 60),
+                                    "ResourceRecords": [
+                                        {"Value": v} for v in remaining
+                                    ],
+                                },
+                            }
+                        ]
+                    }
+                else:
+                    change_batch = {
+                        "Changes": [
+                            {
+                                "Action": "DELETE",
+                                "ResourceRecordSet": record_set_to_delete,
+                            }
+                        ]
+                    }
+            else:
+                # Prepare DELETE change batch with exact record details
+                change_batch = {
+                    "Changes": [
+                        {
+                            "Action": "DELETE",
+                            "ResourceRecordSet": record_set_to_delete,
+                        }
+                    ]
+                }
 
             print(f"Deleting record: {record_id}")
             response = self.client.change_resource_record_sets(

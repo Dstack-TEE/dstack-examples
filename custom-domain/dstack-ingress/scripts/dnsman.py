@@ -14,7 +14,7 @@ def main():
     )
     parser.add_argument(
         "action",
-        choices=["set_cname", "set_alias", "set_txt", "unset_txt", "set_caa"],
+        choices=["set_cname", "set_alias", "set_txt", "has_txt", "unset_txt", "set_caa"],
         help="Action to perform",
     )
     parser.add_argument("--domain", default="", help="Domain name")
@@ -31,6 +31,16 @@ def main():
         "--tolerate-stale",
         action="store_true",
         help="set_txt: succeed even if other values could not be deleted",
+    )
+    parser.add_argument(
+        "--add",
+        action="store_true",
+        help="set_txt: add this value without deleting others",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="unset_txt: delete every TXT at the name",
     )
     parser.add_argument(
         "--with-caa",
@@ -78,15 +88,36 @@ def main():
                 sys.exit(1)
 
             success = provider.set_txt_record(
-                args.domain, args.content, tolerate_stale=args.tolerate_stale
+                args.domain,
+                args.content,
+                tolerate_stale=args.tolerate_stale,
+                exclusive=not args.add,
             )
             if not success:
                 print(f"Failed to set TXT record for {args.domain}", file=sys.stderr)
                 sys.exit(1)
             print(f"Successfully set TXT record for {args.domain}")
 
+        elif args.action == "has_txt":
+            if not args.content:
+                print("Error: --content is required for has_txt", file=sys.stderr)
+                sys.exit(1)
+            if provider.has_txt_record(args.domain, args.content):
+                print(f"TXT record present for {args.domain}")
+            else:
+                print(f"TXT record missing for {args.domain}", file=sys.stderr)
+                sys.exit(1)
+
         elif args.action == "unset_txt":
-            success = provider.unset_txt_record(args.domain)
+            if bool(args.content) == bool(args.all):
+                print(
+                    "Error: unset_txt requires exactly one of --content or --all",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            success = provider.unset_txt_record(
+                args.domain, content=None if args.all else args.content
+            )
             if not success:
                 print(f"Failed to unset TXT record for {args.domain}", file=sys.stderr)
                 sys.exit(1)

@@ -91,5 +91,82 @@ class TestSetAddressRecord(unittest.TestCase):
         self.assertEqual(len(p.client.batches), 1)
 
 
+CHALLENGE = "_acme-challenge.example.com"
+OURS = "challenge-value-from-this-replica"
+THEIRS = "challenge-value-from-other-replica"
+TWO_TXT = {
+    "Name": f"{CHALLENGE}.",
+    "Type": "TXT",
+    "TTL": 60,
+    "ResourceRecords": [{"Value": f'"{THEIRS}"'}],
+}
+
+
+class TestTxtOwnValue(unittest.TestCase):
+    def test_lists_every_txt_value(self):
+        p = provider(
+            [
+                {
+                    "Name": f"{CHALLENGE}.",
+                    "Type": "TXT",
+                    "TTL": 60,
+                    "ResourceRecords": [
+                        {"Value": f'"{THEIRS}"'},
+                        {"Value": f'"{OURS}"'},
+                    ],
+                }
+            ]
+        )
+        records = p.get_dns_records(CHALLENGE, RecordType.TXT)
+        self.assertCountEqual([r.content for r in records], [THEIRS, OURS])
+
+    def test_add_keeps_the_other_replicas_value(self):
+        p = provider([dict(TWO_TXT)])
+        self.assertTrue(p.set_txt_record(CHALLENGE, OURS, exclusive=False))
+        values = [
+            rr["Value"].strip('"')
+            for rr in p.client.record_sets[0]["ResourceRecords"]
+        ]
+        self.assertCountEqual(values, [THEIRS, OURS])
+
+    def test_cleanup_deletes_only_our_value(self):
+        p = provider(
+            [
+                {
+                    "Name": f"{CHALLENGE}.",
+                    "Type": "TXT",
+                    "TTL": 60,
+                    "ResourceRecords": [
+                        {"Value": f'"{THEIRS}"'},
+                        {"Value": f'"{OURS}"'},
+                    ],
+                }
+            ]
+        )
+        self.assertTrue(p.unset_txt_record(CHALLENGE, content=OURS))
+        self.assertEqual(
+            [rr["Value"].strip('"') for rr in p.client.record_sets[0]["ResourceRecords"]],
+            [THEIRS],
+        )
+
+    def test_app_address_replace_still_leaves_one_value(self):
+        name = "_dstack-app-address.example.com"
+        p = provider(
+            [
+                {
+                    "Name": f"{name}.",
+                    "Type": "TXT",
+                    "TTL": 60,
+                    "ResourceRecords": [{"Value": '"old-app:443"'}],
+                }
+            ]
+        )
+        self.assertTrue(p.set_txt_record(name, "new-app:443"))
+        self.assertEqual(
+            [rr["Value"].strip('"') for rr in p.client.record_sets[0]["ResourceRecords"]],
+            ["new-app:443"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

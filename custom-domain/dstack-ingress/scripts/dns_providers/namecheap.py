@@ -248,15 +248,20 @@ class NamecheapDNSProvider(DNSProvider):
         name = record.name.rstrip(".")
         hostname = self._host_label(name, sld, tld)
         
-        # Replace existing records of the same type and name, keep the rest of the zone
+        # Keep the rest of the zone. TXT is additive so a replica can write its
+        # challenge value without deleting another replica's. Other types still
+        # replace the same name+type, matching the exclusive helpers.
         hosts, email_type = self._get_hosts(sld, tld)
-        all_records = [
-            h for h in hosts
-            if not (
-                self._host_fqdn(h.get("Name", "@"), sld, tld).lower() == name.lower()
-                and h.get("Type") == record.type.value
-            )
-        ]
+        if record.type == RecordType.TXT:
+            all_records = list(hosts)
+        else:
+            all_records = [
+                h for h in hosts
+                if not (
+                    self._host_fqdn(h.get("Name", "@"), sld, tld).lower() == name.lower()
+                    and h.get("Type") == record.type.value
+                )
+            ]
 
         # Add new record
         new_record = {"Name": hostname, "Type": record.type.value, "Address": record.content, "TTL": str(record.ttl)}
